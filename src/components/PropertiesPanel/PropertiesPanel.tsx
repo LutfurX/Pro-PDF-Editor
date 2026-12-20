@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
   Bold,
   Italic,
@@ -13,12 +13,18 @@ import {
   Type,
   Languages,
   PenTool,
+  ScanSearch,
+  X,
+  Check,
 } from 'lucide-react';
 import { useEditor } from '../../hooks/useEditor';
 import { useEditorStore } from '../../store/editorStore';
 import {
   BUILT_IN_FONTS,
   containsBengali,
+  getCssFontStack,
+  getFontOption,
+  ptToPx96,
   registerCustomFontFile,
 } from '../../utils/fontManager';
 import {
@@ -26,6 +32,54 @@ import {
   getPageDisplayDimensions,
 } from '../../utils/coordinateConverter';
 import type { ImageEditorObject, TextEditorObject } from '../../types/editor';
+import type { RecognizedFontInfo } from '../../types/pdf';
+
+const ENGLISH_FONTS = BUILT_IN_FONTS.filter((f) => f.group === 'english');
+const BENGALI_WEB_FONTS = BUILT_IN_FONTS.filter((f) => f.group === 'bengali-web');
+const BENGALI_CLASSIC_FONTS = BUILT_IN_FONTS.filter(
+  (f) => f.group === 'bengali-classic'
+);
+
+interface GroupedFontOptionsProps {
+  customFontNames: string[];
+}
+
+const GroupedFontOptions: React.FC<GroupedFontOptionsProps> = ({
+  customFontNames,
+}) => (
+  <>
+    <optgroup label="Bengali Web & Noto Fonts">
+      {BENGALI_WEB_FONTS.map((f) => (
+        <option key={f.family} value={f.family}>
+          {f.label}
+        </option>
+      ))}
+    </optgroup>
+    <optgroup label="Classic / Local OS Bengali Fonts">
+      {BENGALI_CLASSIC_FONTS.map((f) => (
+        <option key={f.family} value={f.family}>
+          {f.label}
+        </option>
+      ))}
+    </optgroup>
+    <optgroup label="Standard English Fonts">
+      {ENGLISH_FONTS.map((f) => (
+        <option key={f.family} value={f.family}>
+          {f.label}
+        </option>
+      ))}
+    </optgroup>
+    {customFontNames.length > 0 && (
+      <optgroup label="Custom Uploaded Fonts">
+        {customFontNames.map((name) => (
+          <option key={name} value={name}>
+            {name} (Custom Embedded)
+          </option>
+        ))}
+      </optgroup>
+    )}
+  </>
+);
 
 export const PropertiesPanel: React.FC = () => {
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -34,6 +88,11 @@ export const PropertiesPanel: React.FC = () => {
   const addCustomFont = useEditorStore((s) => s.addCustomFont);
   const setSelectedObjectId = useEditorStore((s) => s.setSelectedObjectId);
   const setSignatureModalOpen = useEditorStore((s) => s.setSignatureModalOpen);
+  const setActiveTool = useEditorStore((s) => s.setActiveTool);
+  const zoom = useEditorStore((s) => s.zoom);
+  const recognizedFontInfo = useEditorStore((s) => s.recognizedFontInfo);
+  const setRecognizedFontInfo = useEditorStore((s) => s.setRecognizedFontInfo);
+  const setDefaultTextStyle = useEditorStore((s) => s.setDefaultTextStyle);
   const addToast = useEditorStore((s) => s.addToast);
 
   const {
@@ -41,10 +100,16 @@ export const PropertiesPanel: React.FC = () => {
     currentPageObjects,
     selectedObject,
     insertTextAt,
+    typeOverWithRecognizedStyle,
     updateObject,
     deleteObject,
     duplicateObject,
   } = useEditor();
+
+  const customFontNames = useMemo(
+    () => customFonts.map((f) => f.familyName),
+    [customFonts]
+  );
 
   const handleUploadCustomFont = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -62,11 +127,16 @@ export const PropertiesPanel: React.FC = () => {
           selectedObject.type === 'text-replacement')
       ) {
         updateObject(selectedObject.id, { fontFamily: asset.familyName });
+      } else if (recognizedFontInfo) {
+        setRecognizedFontInfo({
+          ...recognizedFontInfo,
+          matchedFontFamily: asset.familyName,
+        });
       }
       addToast({
         kind: 'success',
         title: 'Custom Font Registered',
-        message: `"${asset.familyName}" is ready for editing and PDF embedding.`,
+        message: `"${asset.familyName}" is ready for editing and PDF export.`,
       });
     } catch (err: unknown) {
       addToast({
@@ -100,14 +170,76 @@ export const PropertiesPanel: React.FC = () => {
         aria-label="Upload custom TTF or OTF font"
       />
 
-      {!selectedObject ? (
+      {selectedObject &&
+      (selectedObject.type === 'text' ||
+        selectedObject.type === 'text-replacement') ? (
+        <TextObjectInspector
+          object={selectedObject}
+          customFontNames={customFontNames}
+          onUploadFontClick={() => fontInputRef.current?.click()}
+          onUpdate={(patch, coalesceKey) =>
+            updateObject(selectedObject.id, patch, coalesceKey)
+          }
+          onDuplicate={() => duplicateObject(selectedObject.id)}
+          onDelete={() => deleteObject(selectedObject.id)}
+        />
+      ) : selectedObject ? (
+        <ImageObjectInspector
+          object={selectedObject as ImageEditorObject}
+          onUpdate={(patch, coalesceKey) =>
+            updateObject(selectedObject.id, patch, coalesceKey)
+          }
+          onDuplicate={() => duplicateObject(selectedObject.id)}
+          onDelete={() => deleteObject(selectedObject.id)}
+        />
+      ) : recognizedFontInfo ? (
+        <FontRecognitionInspector
+          info={recognizedFontInfo}
+          zoom={zoom}
+          customFonts={customFonts}
+          customFontNames={customFontNames}
+          onUploadFontClick={() => fontInputRef.current?.click()}
+          onChangeInfo={(patch) =>
+            setRecognizedFontInfo({ ...recognizedFontInfo, ...patch })
+          }
+          onCopyValue={(label, value) => {
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(value).then(() => {
+                addToast({
+                  kind: 'success',
+                  title: `${label} Copied`,
+                  message: value.slice(0, 48),
+                });
+              });
+            }
+          }}
+          onApplyTypeOver={() => {
+            typeOverWithRecognizedStyle(recognizedFontInfo);
+          }}
+          onSaveDefault={() => {
+            setDefaultTextStyle({
+              fontFamily: recognizedFontInfo.matchedFontFamily,
+              fontSize: recognizedFontInfo.fontSizePt,
+              fontWeight: recognizedFontInfo.fontWeight,
+              fontStyle: recognizedFontInfo.fontStyle,
+              color: recognizedFontInfo.textColor,
+            });
+            addToast({
+              kind: 'success',
+              title: 'Default Style Saved',
+              message: `New text boxes will use ${recognizedFontInfo.matchedFontFamily} · ${recognizedFontInfo.fontSizePt}pt.`,
+            });
+          }}
+          onDismiss={() => setRecognizedFontInfo(null)}
+        />
+      ) : (
         <div className="p-4 space-y-6">
           <div className="space-y-1">
             <h2 className="text-xs font-semibold text-slate-900 dark:text-white">
               Page & Document Inspector
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select an object on the canvas or insert an element below.
+              Select an object on the canvas, inspect a font, or insert an element below.
             </p>
           </div>
 
@@ -140,6 +272,14 @@ export const PropertiesPanel: React.FC = () => {
               Quick Insert on Current Page
             </h3>
             <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTool('font-recognize')}
+                className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-800/70 rounded-lg transition-colors cursor-pointer"
+              >
+                <ScanSearch className="w-3.5 h-3.5 shrink-0" />
+                <span>Recognize Font & Colors</span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -189,7 +329,7 @@ export const PropertiesPanel: React.FC = () => {
           <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                Embedded Font Library
+                Font Library
               </h3>
               <button
                 type="button"
@@ -200,9 +340,10 @@ export const PropertiesPanel: React.FC = () => {
                 <span>Upload TTF/OTF</span>
               </button>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Built-in: Helvetica, Arial, Times New Roman, Courier, Roboto, Noto
-              Sans Bengali, Noto Serif Bengali
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Includes <strong className="font-mono tabular-nums">{ENGLISH_FONTS.length}</strong> English fonts,{' '}
+              <strong className="font-mono tabular-nums">{BENGALI_WEB_FONTS.length}</strong> Bengali Google/Noto fonts, and{' '}
+              <strong className="font-mono tabular-nums">{BENGALI_CLASSIC_FONTS.length}</strong> classic OS Bengali styles (Kalpurush, SolaimanLipi, Nikosh, SutonnyMJ)
               {customFonts.length > 0
                 ? `, plus ${customFonts.length} custom font(s).`
                 : '.'}
@@ -241,29 +382,325 @@ export const PropertiesPanel: React.FC = () => {
             </div>
           )}
         </div>
-      ) : selectedObject.type === 'text' ||
-        selectedObject.type === 'text-replacement' ? (
-        <TextObjectInspector
-          object={selectedObject}
-          customFontNames={customFonts.map((f) => f.familyName)}
-          onUploadFontClick={() => fontInputRef.current?.click()}
-          onUpdate={(patch, coalesceKey) =>
-            updateObject(selectedObject.id, patch, coalesceKey)
-          }
-          onDuplicate={() => duplicateObject(selectedObject.id)}
-          onDelete={() => deleteObject(selectedObject.id)}
-        />
-      ) : (
-        <ImageObjectInspector
-          object={selectedObject as ImageEditorObject}
-          onUpdate={(patch, coalesceKey) =>
-            updateObject(selectedObject.id, patch, coalesceKey)
-          }
-          onDuplicate={() => duplicateObject(selectedObject.id)}
-          onDelete={() => deleteObject(selectedObject.id)}
-        />
       )}
     </aside>
+  );
+};
+
+interface FontRecognitionInspectorProps {
+  info: RecognizedFontInfo;
+  zoom: number;
+  customFonts: Array<{ id: string; familyName: string; fileName: string; bytes: Uint8Array }>;
+  customFontNames: string[];
+  onUploadFontClick: () => void;
+  onChangeInfo: (patch: Partial<RecognizedFontInfo>) => void;
+  onCopyValue: (label: string, value: string) => void;
+  onApplyTypeOver: () => void;
+  onSaveDefault: () => void;
+  onDismiss: () => void;
+}
+
+const FontRecognitionInspector: React.FC<FontRecognitionInspectorProps> = ({
+  info,
+  zoom,
+  customFonts,
+  customFontNames,
+  onUploadFontClick,
+  onChangeInfo,
+  onCopyValue,
+  onApplyTypeOver,
+  onSaveDefault,
+  onDismiss,
+}) => {
+  const sourceLabel =
+    info.source === 'pdf-metadata'
+      ? 'Embedded PDF Font Metadata'
+      : info.source === 'pdf-metadata-fallback'
+      ? 'Matched Fallback Font'
+      : 'Scanned Region Estimate';
+
+  const renderedPxAtZoom = Math.round(info.fontSizePt * zoom * 10) / 10;
+  const scriptLabel =
+    info.scriptType === 'bengali'
+      ? 'Bengali (বাংলা)'
+      : info.scriptType === 'mixed'
+      ? 'Mixed (EN + BN)'
+      : 'English / Latin';
+
+  const previewText =
+    info.sampleText ||
+    (info.scriptType === 'bengali'
+      ? 'নমুনা বাংলা লেখা'
+      : 'Sample Preview Text');
+
+  return (
+    <div
+      data-testid="font-recognition-inspector"
+      className="p-4 space-y-4 text-xs"
+    >
+      <div className="flex items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="min-w-0">
+          <h2 className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+            <ScanSearch className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Font Recognition</span>
+          </h2>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {sourceLabel} · {scriptLabel}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Clear font recognition result"
+          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Live Preview Box in Matched Font & Sampled Colors */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <span>Live Match Preview</span>
+          {info.sampleText && (
+            <button
+              type="button"
+              onClick={() => onCopyValue('Text', info.sampleText)}
+              className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Copy Text</span>
+            </button>
+          )}
+        </div>
+        <div
+          style={{
+            backgroundColor: info.bgColor || '#FFFFFF',
+            color: info.textColor || '#0F172A',
+            fontFamily: getCssFontStack(info.matchedFontFamily, customFonts),
+            fontWeight: info.fontWeight,
+            fontStyle: info.fontStyle,
+            fontSize: `${Math.min(26, Math.max(13, info.fontSizePt))}px`,
+          }}
+          className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-3 leading-snug break-words"
+        >
+          {previewText}
+        </div>
+      </div>
+
+      {/* Raw Font Identifier & Confidence Note */}
+      <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Detected PDF Font
+          </span>
+          <span
+            className="font-mono text-[11px] font-medium text-slate-800 dark:text-slate-200 truncate max-w-[155px]"
+            title={info.rawFontName}
+          >
+            {info.rawFontName}
+          </span>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          {info.confidenceNote}
+        </p>
+      </div>
+
+      {/* Size Metrics: pt / px (96 DPI) / rendered px @ zoom */}
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 py-2 px-1">
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+            PDF Size
+          </div>
+          <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums mt-0.5">
+            {info.fontSizePt}pt
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 py-2 px-1">
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+            CSS (96 DPI)
+          </div>
+          <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums mt-0.5">
+            {info.fontSizePx96}px
+          </div>
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 py-2 px-1">
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+            @ {Math.round(zoom * 100)}%
+          </div>
+          <div className="font-mono text-xs font-semibold text-slate-900 dark:text-white tabular-nums mt-0.5">
+            {renderedPxAtZoom}px
+          </div>
+        </div>
+      </div>
+
+      {/* Matched Font Family Selector */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <label
+            htmlFor="rec-font-family"
+            className="font-medium text-slate-700 dark:text-slate-300"
+          >
+            Matched Font Family
+          </label>
+          <button
+            type="button"
+            onClick={onUploadFontClick}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+          >
+            <Upload className="w-3 h-3" />
+            <span>Custom .TTF/.OTF</span>
+          </button>
+        </div>
+        <select
+          id="rec-font-family"
+          value={info.matchedFontFamily}
+          onChange={(e) => onChangeInfo({ matchedFontFamily: e.target.value })}
+          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+        >
+          <GroupedFontOptions customFontNames={customFontNames} />
+        </select>
+      </div>
+
+      {/* Adjustable Size & Weight/Style */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <label
+            htmlFor="rec-font-size"
+            className="block font-medium text-slate-700 dark:text-slate-300"
+          >
+            Size (pt)
+          </label>
+          <input
+            id="rec-font-size"
+            type="number"
+            min={6}
+            max={144}
+            step={0.5}
+            value={info.fontSizePt}
+            onChange={(e) => {
+              const nextPt = Math.max(6, Number(e.target.value) || 12);
+              onChangeInfo({
+                fontSizePt: nextPt,
+                fontSizePx96: ptToPx96(nextPt),
+              });
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums text-slate-900 dark:text-slate-100"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <span className="block font-medium text-slate-700 dark:text-slate-300">
+            Weight / Style
+          </span>
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+            <button
+              type="button"
+              aria-label="Toggle recognized bold"
+              aria-pressed={info.fontWeight === 'bold'}
+              onClick={() =>
+                onChangeInfo({
+                  fontWeight: info.fontWeight === 'bold' ? 'normal' : 'bold',
+                })
+              }
+              className={`flex-1 py-1.5 rounded-md flex items-center justify-center cursor-pointer ${
+                info.fontWeight === 'bold'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Bold className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Toggle recognized italic"
+              aria-pressed={info.fontStyle === 'italic'}
+              onClick={() =>
+                onChangeInfo({
+                  fontStyle: info.fontStyle === 'italic' ? 'normal' : 'italic',
+                })
+              }
+              className={`flex-1 py-1.5 rounded-md flex items-center justify-center cursor-pointer ${
+                info.fontStyle === 'italic'
+                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Italic className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Sampled Foreground & Background Colors */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <span className="block font-medium text-slate-700 dark:text-slate-300">
+            Text Color
+          </span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              value={info.textColor}
+              aria-label="Recognized text color"
+              onChange={(e) => onChangeInfo({ textColor: e.target.value })}
+              className="w-7 h-7 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent shrink-0"
+            />
+            <button
+              type="button"
+              onClick={() => onCopyValue('Text Color', info.textColor)}
+              className="font-mono text-[11px] text-slate-700 dark:text-slate-200 uppercase hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+              title="Copy text hex color"
+            >
+              {info.textColor}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <span className="block font-medium text-slate-700 dark:text-slate-300">
+            Background
+          </span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="color"
+              value={info.bgColor}
+              aria-label="Recognized background color"
+              onChange={(e) => onChangeInfo({ bgColor: e.target.value })}
+              className="w-7 h-7 rounded border border-slate-300 dark:border-slate-700 cursor-pointer bg-transparent shrink-0"
+            />
+            <button
+              type="button"
+              onClick={() => onCopyValue('Background Color', info.bgColor)}
+              className="font-mono text-[11px] text-slate-700 dark:text-slate-200 uppercase hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+              title="Copy background hex color"
+            >
+              {info.bgColor}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Primary Actions */}
+      <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={onApplyTypeOver}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
+        >
+          <Check className="w-3.5 h-3.5" />
+          <span>Apply & Type Over</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSaveDefault}
+          className="w-full px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer"
+        >
+          Save as Default Style
+        </button>
+      </div>
+    </div>
   );
 };
 
@@ -285,6 +722,9 @@ const TextObjectInspector: React.FC<TextObjectInspectorProps> = ({
   onDelete,
 }) => {
   const hasBengali = containsBengali(object.text);
+  const selectedFontMeta = getFontOption(object.fontFamily);
+  const usesHarfBuzzExport =
+    hasBengali || selectedFontMeta?.supportsBengali || selectedFontMeta?.webOnly;
 
   return (
     <div className="p-4 space-y-4 text-xs">
@@ -354,9 +794,11 @@ const TextObjectInspector: React.FC<TextObjectInspectorProps> = ({
           placeholder="Enter English or বাংলা text..."
           className="w-full px-2.5 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
         />
-        {hasBengali && (
-          <p className="text-[11px] text-blue-600 dark:text-blue-400">
-            Bengali script detected — OpenType font embedding active via fontkit.
+        {usesHarfBuzzExport && (
+          <p className="text-[11px] text-blue-600 dark:text-blue-400 leading-snug">
+            {hasBengali
+              ? 'Bengali script detected — exported with 288 DPI native HarfBuzz shaping so conjuncts and vowel marks render accurately.'
+              : 'Web/local font selected — exported with 288 DPI native HarfBuzz shaping for faithful glyph fidelity.'}
           </p>
         )}
       </div>
@@ -385,28 +827,24 @@ const TextObjectInspector: React.FC<TextObjectInspectorProps> = ({
           onChange={(e) => onUpdate({ fontFamily: e.target.value })}
           className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
         >
-          {BUILT_IN_FONTS.map((f) => (
-            <option key={f.family} value={f.family}>
-              {f.label}
-            </option>
-          ))}
-          {customFontNames.map((name) => (
-            <option key={name} value={name}>
-              {name} (Custom Embedded)
-            </option>
-          ))}
+          <GroupedFontOptions customFontNames={customFontNames} />
         </select>
       </div>
 
       {/* Font Size & Weight/Style/Underline */}
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1">
-          <label
-            htmlFor="prop-font-size"
-            className="block font-medium text-slate-700 dark:text-slate-300"
-          >
-            Font Size (pt)
-          </label>
+          <div className="flex items-center justify-between gap-1">
+            <label
+              htmlFor="prop-font-size"
+              className="font-medium text-slate-700 dark:text-slate-300"
+            >
+              Size (pt)
+            </label>
+            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+              {ptToPx96(object.fontSize)}px
+            </span>
+          </div>
           <input
             id="prop-font-size"
             type="number"
@@ -693,7 +1131,7 @@ const TextObjectInspector: React.FC<TextObjectInspectorProps> = ({
       </div>
 
       {object.type === 'text-replacement' && object.originalText && (
-        <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+        <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
               Original PDF Text
@@ -715,13 +1153,43 @@ const TextObjectInspector: React.FC<TextObjectInspectorProps> = ({
                     'cover-color'
                   )
                 }
-                className="w-5 h-5 rounded border border-slate-300 cursor-pointer"
+                className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 cursor-pointer"
               />
             )}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
             “{object.originalText}”
           </p>
+          {object.coverRect && (
+            <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+              <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                <label htmlFor="prop-cover-opacity">Mask Opacity</label>
+                <span className="font-mono tabular-nums">
+                  {Math.round((object.coverRect.opacity ?? 1) * 100)}%
+                </span>
+              </div>
+              <input
+                id="prop-cover-opacity"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={object.coverRect.opacity ?? 1}
+                onChange={(e) =>
+                  onUpdate(
+                    {
+                      coverRect: {
+                        ...object.coverRect!,
+                        opacity: Number(e.target.value),
+                      },
+                    },
+                    'cover-opacity'
+                  )
+                }
+                className="w-full accent-blue-600"
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

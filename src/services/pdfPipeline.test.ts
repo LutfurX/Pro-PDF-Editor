@@ -18,8 +18,12 @@ import {
   parsePageRange,
 } from '../utils/coordinateConverter';
 import {
+  buildRecognizedFontInfo,
   containsBengali,
+  detectScriptType,
   mapPdfFontName,
+  ptToPx96,
+  px96ToPt,
   resolveFontForText,
 } from '../utils/fontManager';
 import {
@@ -330,3 +334,95 @@ test('Store Undo, Redo, Page Delete, Rotate, Add Blank, and Reorder preserve exp
   // Second exported page was original Page 1 ("NORTHSTAR ENGINEERING GROUP")
   assert.ok(extractedPages[1].includes('NORTHSTAR ENGINEERING GROUP'));
 });
+
+test('Font Recognize helpers: pt/px conversion, script detection, Bengali font matchers, and buildRecognizedFontInfo', () => {
+  // 12pt == 16px at 96 DPI
+  assert.equal(ptToPx96(12), 16);
+  assert.equal(px96ToPt(16), 12);
+  assert.equal(ptToPx96(18), 24);
+
+  // Script detection
+  assert.equal(detectScriptType('Hello World 2026'), 'english');
+  assert.equal(detectScriptType('বাংলা নথি সম্পাদনা'), 'bengali');
+  assert.equal(detectScriptType('Report বাংলা 2026'), 'mixed');
+
+  // Expanded Bengali & English font matchers
+  assert.equal(mapPdfFontName('BCDFEE+HindSiliguri-Bold', 'বাংলা').family, 'Hind Siliguri');
+  assert.equal(mapPdfFontName('HindSiliguri-Bold', 'বাংলা').fontWeight, 'bold');
+  assert.equal(mapPdfFontName('TiroBangla-Italic', 'বাংলা').family, 'Tiro Bangla');
+  assert.equal(mapPdfFontName('TiroBangla-Italic', 'বাংলা').fontStyle, 'italic');
+  assert.equal(mapPdfFontName('Kalpurush', 'বাংলা').family, 'Kalpurush');
+  assert.equal(mapPdfFontName('SolaimanLipi', 'বাংলা').family, 'SolaimanLipi');
+  assert.equal(mapPdfFontName('NikoshBAN', 'বাংলা').family, 'Nikosh');
+  assert.equal(mapPdfFontName('SutonnyMJ-Bold', 'বাংলা').family, 'SutonnyMJ');
+  assert.equal(mapPdfFontName('Georgia-Bold', 'Title').family, 'Georgia');
+  assert.equal(mapPdfFontName('Verdana', 'Body').family, 'Verdana');
+
+  // resolveFontForText must preserve newly added Bengali-capable fonts
+  assert.deepEqual(resolveFontForText('Hind Siliguri', 'বাংলা লেখা'), {
+    resolvedFamily: 'Hind Siliguri',
+    switchedForBengali: false,
+  });
+  assert.deepEqual(resolveFontForText('Kalpurush', 'বাংলা লেখা'), {
+    resolvedFamily: 'Kalpurush',
+    switchedForBengali: false,
+  });
+  assert.deepEqual(resolveFontForText('Georgia', 'বাংলা লেখা'), {
+    resolvedFamily: 'Noto Serif Bengali',
+    switchedForBengali: true,
+  });
+
+  // buildRecognizedFontInfo populates expected source, pt/px, and colors
+  const info = buildRecognizedFontInfo({
+    item: {
+      id: 'txt_bn_1',
+      pageId: 'page_0',
+      text: 'নমুনা শিরোনাম',
+      x: 40,
+      y: 60,
+      width: 180,
+      height: 22,
+      fontSize: 18,
+      rawFontName: 'BCDFEE+HindSiliguri-Bold',
+      mappedFontFamily: 'Hind Siliguri',
+      fontWeight: 'bold',
+      fontStyle: 'normal',
+      isUnsupportedFont: true,
+      sampledBgColor: '#F8FAFC',
+    },
+    textColor: '#1E293B',
+    bgColor: '#F8FAFC',
+  });
+  assert.equal(info.source, 'pdf-metadata-fallback');
+  assert.equal(info.scriptType, 'bengali');
+  assert.equal(info.fontSizePt, 18);
+  assert.equal(info.fontSizePx96, 24);
+  assert.equal(info.textColor, '#1E293B');
+  assert.equal(info.bgColor, '#F8FAFC');
+
+  // Replacement coverOpacity & textColor options
+  const rep = createReplacementFromExtractedItem(
+    {
+      id: 'txt_op_1',
+      pageId: 'page_0',
+      text: 'Watermark text',
+      x: 20,
+      y: 30,
+      width: 100,
+      height: 16,
+      fontSize: 12,
+      rawFontName: 'Helvetica',
+      mappedFontFamily: 'Helvetica',
+      fontWeight: 'normal',
+      fontStyle: 'normal',
+      isUnsupportedFont: false,
+    },
+    'Updated',
+    '#FFFFFF',
+    [],
+    { textColor: '#DC2626', coverOpacity: 0.45 }
+  );
+  assert.equal(rep.color, '#DC2626');
+  assert.equal(rep.coverRect?.opacity, 0.45);
+});
+

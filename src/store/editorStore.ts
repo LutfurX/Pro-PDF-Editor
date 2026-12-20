@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   ActiveTool,
   CustomFontAsset,
+  DefaultTextStyle,
   EditorObject,
   ToastNotification,
 } from '../types/editor';
@@ -9,6 +10,7 @@ import type {
   ExtractedTextItem,
   PageDescriptor,
   RecentDocumentMeta,
+  RecognizedFontInfo,
 } from '../types/pdf';
 import {
   createBlankPageDescriptor,
@@ -116,6 +118,8 @@ export interface EditorState {
   isSignatureModalOpen: boolean;
   isExportDialogOpen: boolean;
   editingExtractedItem: ExtractedTextItem | null;
+  recognizedFontInfo: RecognizedFontInfo | null;
+  defaultTextStyle: DefaultTextStyle | null;
   recentDocuments: RecentDocumentMeta[];
   toasts: ToastNotification[];
 
@@ -128,6 +132,8 @@ export interface EditorState {
   setShowExtractedTextRegions: (show: boolean) => void;
   setSelectedObjectId: (id: string | null) => void;
   setEditingExtractedItem: (item: ExtractedTextItem | null) => void;
+  setRecognizedFontInfo: (info: RecognizedFontInfo | null) => void;
+  setDefaultTextStyle: (style: DefaultTextStyle | null) => void;
   setSignatureModalOpen: (open: boolean) => void;
   setExportDialogOpen: (open: boolean) => void;
 
@@ -214,6 +220,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   isSignatureModalOpen: false,
   isExportDialogOpen: false,
   editingExtractedItem: null,
+  recognizedFontInfo: null,
+  defaultTextStyle: null,
   recentDocuments: loadRecentDocsFromStorage(),
   toasts: [],
 
@@ -233,7 +241,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({
       activeTool: tool,
       showExtractedTextRegions:
-        tool === 'edit-pdf-text' ? true : state.showExtractedTextRegions,
+        tool === 'edit-pdf-text' || tool === 'font-recognize'
+          ? true
+          : state.showExtractedTextRegions,
       editingExtractedItem:
         tool === 'edit-pdf-text' || tool === 'select'
           ? state.editingExtractedItem
@@ -253,6 +263,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         currentPageIndex: safeIdx,
         selectedObjectId: null,
         editingExtractedItem: null,
+        recognizedFontInfo: null,
       };
     }),
 
@@ -261,6 +272,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSelectedObjectId: (id) => set({ selectedObjectId: id }),
 
   setEditingExtractedItem: (item) => set({ editingExtractedItem: item }),
+
+  setRecognizedFontInfo: (info) => set({ recognizedFontInfo: info }),
+
+  setDefaultTextStyle: (style) => set({ defaultTextStyle: style }),
 
   setSignatureModalOpen: (open) => set({ isSignatureModalOpen: open }),
 
@@ -318,6 +333,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       objectsByPage: initialObjects,
       selectedObjectId: null,
       editingExtractedItem: null,
+      recognizedFontInfo: null,
       past: [],
       future: [],
       lastCoalesceKey: null,
@@ -341,6 +357,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       objectsByPage: {},
       selectedObjectId: null,
       editingExtractedItem: null,
+      recognizedFontInfo: null,
       past: [],
       future: [],
       hasUnsavedChanges: false,

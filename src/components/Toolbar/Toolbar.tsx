@@ -16,6 +16,7 @@ import {
   Sun,
   Moon,
   Home,
+  ScanSearch,
 } from 'lucide-react';
 import { useEditorStore } from '../../store/editorStore';
 import { useHistory } from '../../hooks/useHistory';
@@ -96,6 +97,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
   }> = [
     { id: 'select', label: 'Select', icon: MousePointer2 },
     { id: 'edit-pdf-text', label: 'Edit PDF Text', icon: FilePenLine },
+    { id: 'font-recognize', label: 'Font Recognize', icon: ScanSearch },
     { id: 'text', label: 'Text Tool', icon: Type },
     { id: 'image', label: 'Image', icon: ImagePlus },
     { id: 'signature', label: 'Signature', icon: PenTool },
@@ -137,7 +139,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
         </button>
 
         <span
-          className="hidden xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate max-w-[170px]"
+          className="hidden 2xl:inline-block text-xs text-slate-500 dark:text-slate-400 truncate max-w-[140px]"
           title={documentName}
         >
           / {documentName}
@@ -184,7 +186,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
       <div
         role="toolbar"
         aria-label="PDF Editing Tools"
-        className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-lg overflow-x-auto"
+        className="flex items-center gap-0.5 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-lg shrink-0"
       >
         {toolButtons.map(({ id, label, icon: Icon }) => {
           const isActive = activeTool === id;
@@ -195,14 +197,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
               onClick={() => handleSelectTool(id)}
               aria-pressed={isActive}
               aria-label={label}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              title={label}
+              className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isActive
                   ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{label}</span>
+              <span className="hidden lg:inline">{label}</span>
             </button>
           );
         })}

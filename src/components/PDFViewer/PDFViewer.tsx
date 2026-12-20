@@ -6,12 +6,15 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  ScanSearch,
 } from 'lucide-react';
 import { useEditorStore } from '../../store/editorStore';
 import { useEditor } from '../../hooks/useEditor';
 import {
+  analyzeScannedRegion,
   renderPageToCanvas,
   sampleCanvasBackgroundHex,
+  sampleCanvasTextColorHex,
 } from '../../services/pdfRenderer';
 import { extractPageTextRegions } from '../../services/pdfTextExtractor';
 import {
@@ -19,11 +22,20 @@ import {
   type OcrLanguageOption,
 } from '../../services/ocrService';
 import { getPageDisplayDimensions } from '../../utils/coordinateConverter';
+import { buildRecognizedFontInfo, ptToPx96 } from '../../utils/fontManager';
+import type { ExtractedTextItem } from '../../types/pdf';
 import { FabricOverlayCanvas } from '../TextEditor/FabricOverlayCanvas';
 import { ExistingTextPopover } from '../TextEditor/ExistingTextPopover';
 
 interface PDFViewerProps {
   workspaceRef: React.RefObject<HTMLDivElement | null>;
+}
+
+interface DragRectState {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
 }
 
 export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
@@ -34,6 +46,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
   const [ocrProgressText, setOcrProgressText] = useState('');
   const [ocrPercent, setOcrPercent] = useState(0);
   const [sampledBgForPopover, setSampledBgForPopover] = useState('#FFFFFF');
+  const [sampledTextForPopover, setSampledTextForPopover] = useState('#0F172A');
+  const [dragRect, setDragRect] = useState<DragRectState | null>(null);
 
   const pages = useEditorStore((s) => s.pages);
   const currentPageIndex = useEditorStore((s) => s.currentPageIndex);
@@ -53,6 +67,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
   const setEditingExtractedItem = useEditorStore(
     (s) => s.setEditingExtractedItem
   );
+  const recognizedFontInfo = useEditorStore((s) => s.recognizedFontInfo);
+  const setRecognizedFontInfo = useEditorStore((s) => s.setRecognizedFontInfo);
   const setCurrentPageIndex = useEditorStore((s) => s.setCurrentPageIndex);
   const setExtractedTextForPage = useEditorStore(
     (s) => s.setExtractedTextForPage
@@ -133,10 +149,44 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
   const replacedRegionIds = new Set(
     currentPageObjects
       .filter((o) => o.type === 'text-replacement' && o.sourceRegionId)
-      .map((o) =>
-        o.type === 'text-replacement' ? o.sourceRegionId! : ''
-      )
+      .map((o) => (o.type === 'text-replacement' ? o.sourceRegionId! : ''))
   );
+
+  const handleCopyText = (text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(() => {
+        addToast({
+          kind: 'success',
+          title: 'Copied to Clipboard',
+          message: `"${text.slice(0, 48)}${text.length > 48 ? '…' : ''}"`,
+        });
+      });
+    } else {
+      addToast({
+        kind: 'info',
+        title: 'Copy Unavailable',
+        message: 'Select and copy the text manually from the input field.',
+      });
+    }
+  };
+
+  const recognizeExtractedItem = (item: ExtractedTextItem) => {
+    const bgHex = sampleCanvasBackgroundHex(pdfCanvasRef.current, item, zoom);
+    const textHex = sampleCanvasTextColorHex(
+      pdfCanvasRef.current,
+      item,
+      zoom,
+      bgHex
+    );
+    const info = buildRecognizedFontInfo({
+      item,
+      textColor: textHex,
+      bgColor: bgHex,
+    });
+    setRecognizedFontInfo(info);
+    setSelectedObjectId(null);
+    setEditingExtractedItem(null);
+  };
 
   const handleRunOcr = async () => {
     if (isRunningOcr) return;
@@ -185,7 +235,92 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
     }
   };
 
+  const handleDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activeTool !== 'font-recognize') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvasWidthPx, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(canvasHeightPx, e.clientY - rect.top));
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragRect({ startX: x, startY: y, currentX: x, currentY: y });
+  };
+
+  const handleDragPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRect) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvasWidthPx, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(canvasHeightPx, e.clientY - rect.top));
+    setDragRect((prev) => (prev ? { ...prev, currentX: x, currentY: y } : null));
+  };
+
+  const handleDragPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRect) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if capture was already released
+    }
+
+    const leftPx = Math.min(dragRect.startX, dragRect.currentX);
+    const topPx = Math.min(dragRect.startY, dragRect.currentY);
+    const widthPx = Math.abs(dragRect.currentX - dragRect.startX);
+    const heightPx = Math.abs(dragRect.currentY - dragRect.startY);
+    setDragRect(null);
+
+    if (widthPx < 10 || heightPx < 8) {
+      return;
+    }
+
+    const canonicalBox = {
+      x: Number((leftPx / zoom).toFixed(2)),
+      y: Number((topPx / zoom).toFixed(2)),
+      width: Number((widthPx / zoom).toFixed(2)),
+      height: Number((heightPx / zoom).toFixed(2)),
+    };
+
+    const estimate = analyzeScannedRegion(
+      pdfCanvasRef.current,
+      canonicalBox,
+      zoom
+    );
+
+    const info = {
+      id: `rec_scan_${Date.now()}`,
+      pageId: currentPage.id,
+      source: 'scanned-estimate' as const,
+      scriptType: 'english' as const,
+      sampleText: '',
+      rawFontName: 'Raster / Scanned Image',
+      matchedFontFamily: 'Helvetica',
+      fontSizePt: estimate.fontSizePt,
+      fontSizePx96: ptToPx96(estimate.fontSizePt),
+      fontWeight: estimate.fontWeight,
+      fontStyle: 'normal' as const,
+      textColor: estimate.textColor,
+      bgColor: estimate.bgColor,
+      isUnsupportedFont: true,
+      confidenceNote: `Estimated from raster pixel bounds (${estimate.estimatedLineCount} line${
+        estimate.estimatedLineCount === 1 ? '' : 's'
+      }, ${Math.round(estimate.inkCoverage * 100)}% ink density). Pick the closest font in the inspector.`,
+      region: canonicalBox,
+    };
+
+    setRecognizedFontInfo(info);
+    setSelectedObjectId(null);
+    setEditingExtractedItem(null);
+  };
+
   const isEditPdfTextMode = activeTool === 'edit-pdf-text';
+  const isFontRecognizeMode = activeTool === 'font-recognize';
+  const allowRegionClicks = isEditPdfTextMode || isFontRecognizeMode;
+
+  const normalizedDragOverlay = dragRect
+    ? {
+        left: Math.min(dragRect.startX, dragRect.currentX),
+        top: Math.min(dragRect.startY, dragRect.currentY),
+        width: Math.abs(dragRect.currentX - dragRect.startX),
+        height: Math.abs(dragRect.currentY - dragRect.startY),
+      }
+    : null;
 
   return (
     <main
@@ -205,11 +340,11 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
               <div className="flex items-center gap-2 text-sm font-semibold text-amber-950 dark:text-amber-200">
                 <ScanLine className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
                 <span>
-                  This page appears to contain scanned content. OCR is required to recognize its text.
+                  This page appears to contain scanned content. Use OCR for text or Font Recognize to drag-measure any line.
                 </span>
               </div>
               <p className="text-xs text-amber-800/90 dark:text-amber-300/80">
-                OCR is optional and keeps your original scanned page intact as background. Recognition accuracy may vary depending on scan quality.
+                OCR keeps your original scanned page intact as background. With Font Recognize active, drag a box around any scanned word to estimate its pt/px size, weight, and ink color.
               </p>
             </div>
 
@@ -268,38 +403,47 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
           </div>
         )}
 
-        {/* Helpful Existing-Text Region Toggle Bar when vector text exists */}
-        {extractedItems.length > 0 && (
+        {/* Contextual Mode Status Bar */}
+        {(extractedItems.length > 0 || isFontRecognizeMode) && (
           <div className="rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="text-slate-600 dark:text-slate-300">
-              {isEditPdfTextMode ? (
+            <span className="text-slate-600 dark:text-slate-300 inline-flex items-center gap-2">
+              {isFontRecognizeMode ? (
                 <>
+                  <ScanSearch className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>
+                    <strong>Font Recognize Mode:</strong> Click any highlighted text line to inspect exact metadata, or drag a rectangle over scanned/image text to estimate font size, weight, and colors.
+                  </span>
+                </>
+              ) : isEditPdfTextMode ? (
+                <span>
                   <strong>Edit PDF Text Mode:</strong> Click any highlighted text region below to modify or remove original PDF text.
-                </>
+                </span>
               ) : (
-                <>
-                  Detected <strong className="font-mono tabular-nums">{extractedItems.length}</strong> selectable PDF text regions on this page. Switch to <strong>Edit PDF Text</strong> to replace existing text.
-                </>
+                <span>
+                  Detected <strong className="font-mono tabular-nums">{extractedItems.length}</strong> selectable PDF text regions on this page. Switch to <strong>Edit PDF Text</strong> or <strong>Font Recognize</strong> to inspect.
+                </span>
               )}
             </span>
 
-            <button
-              type="button"
-              onClick={() => setShowExtractedTextRegions(!showExtractedTextRegions)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {showExtractedTextRegions ? (
-                <>
-                  <EyeOff className="w-3.5 h-3.5" />
-                  <span>Hide Regions</span>
-                </>
-              ) : (
-                <>
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Show Regions</span>
-                </>
-              )}
-            </button>
+            {extractedItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowExtractedTextRegions(!showExtractedTextRegions)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {showExtractedTextRegions ? (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Hide Regions</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Show Regions</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -326,7 +470,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
             <div
               aria-label="Extracted PDF Text Regions"
               className={`absolute inset-0 ${
-                isEditPdfTextMode ? 'z-30 pointer-events-auto' : 'z-10 pointer-events-none'
+                allowRegionClicks ? 'z-30 pointer-events-auto' : 'z-10 pointer-events-none'
               }`}
             >
               {extractedItems.map((item) => {
@@ -335,25 +479,44 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
 
                 const isSelectedForPopover =
                   editingExtractedItem?.id === item.id;
+                const isSelectedForRecognize =
+                  recognizedFontInfo?.sourceRegionId === item.id;
 
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    aria-label={`Edit PDF text: ${item.text.slice(0, 60)}`}
+                    aria-label={
+                      isFontRecognizeMode
+                        ? `Inspect font: ${item.text.slice(0, 60)}`
+                        : `Edit PDF text: ${item.text.slice(0, 60)}`
+                    }
                     title={
-                      isEditPdfTextMode
+                      isFontRecognizeMode
+                        ? `Click to detect font for "${item.text}"`
+                        : isEditPdfTextMode
                         ? `Click to edit "${item.text}"`
                         : item.text
                     }
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (isFontRecognizeMode) {
+                        recognizeExtractedItem(item);
+                        return;
+                      }
                       const bgHex = sampleCanvasBackgroundHex(
                         pdfCanvasRef.current,
                         item,
                         zoom
                       );
+                      const textHex = sampleCanvasTextColorHex(
+                        pdfCanvasRef.current,
+                        item,
+                        zoom,
+                        bgHex
+                      );
                       setSampledBgForPopover(bgHex);
+                      setSampledTextForPopover(textHex);
                       setEditingExtractedItem(item);
                       setSelectedObjectId(null);
                     }}
@@ -364,8 +527,12 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                       height: `${Math.max(10, item.height * zoom)}px`,
                     }}
                     className={`absolute text-left rounded-[2px] transition-colors cursor-pointer ${
-                      isSelectedForPopover
+                      isSelectedForRecognize
+                        ? 'ring-2 ring-emerald-600 bg-emerald-500/20'
+                        : isSelectedForPopover
                         ? 'ring-2 ring-blue-600 bg-blue-500/15'
+                        : isFontRecognizeMode
+                        ? 'border border-dashed border-emerald-500/70 bg-emerald-500/5 hover:bg-emerald-500/20 hover:border-emerald-600'
                         : isEditPdfTextMode
                         ? 'border border-dashed border-blue-500/60 bg-blue-500/5 hover:bg-blue-500/15 hover:border-blue-600'
                         : 'border border-dashed border-slate-400/35'
@@ -373,6 +540,43 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                   />
                 );
               })}
+            </div>
+          )}
+
+          {/* Layer 2b: Drag-to-Measure Layer for Scanned / Raster Text in Font Recognize Mode */}
+          {isFontRecognizeMode && (
+            <div
+              data-testid="font-recognize-drag-layer"
+              onPointerDown={handleDragPointerDown}
+              onPointerMove={handleDragPointerMove}
+              onPointerUp={handleDragPointerUp}
+              onPointerCancel={() => setDragRect(null)}
+              className="absolute inset-0 z-[25] cursor-crosshair"
+            >
+              {normalizedDragOverlay && (
+                <div
+                  style={{
+                    left: `${normalizedDragOverlay.left}px`,
+                    top: `${normalizedDragOverlay.top}px`,
+                    width: `${normalizedDragOverlay.width}px`,
+                    height: `${normalizedDragOverlay.height}px`,
+                  }}
+                  className="absolute border-2 border-emerald-600 bg-emerald-500/15 pointer-events-none"
+                />
+              )}
+              {recognizedFontInfo?.source === 'scanned-estimate' &&
+                recognizedFontInfo.region &&
+                !normalizedDragOverlay && (
+                  <div
+                    style={{
+                      left: `${recognizedFontInfo.region.x * zoom}px`,
+                      top: `${recognizedFontInfo.region.y * zoom}px`,
+                      width: `${recognizedFontInfo.region.width * zoom}px`,
+                      height: `${recognizedFontInfo.region.height * zoom}px`,
+                    }}
+                    className="absolute border-2 border-dashed border-emerald-600 bg-emerald-500/10 pointer-events-none"
+                  />
+                )}
             </div>
           )}
 
@@ -385,7 +589,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
             objects={currentPageObjects}
             selectedObjectId={selectedObjectId}
             customFonts={customFonts}
-            pointerPassthrough={isEditPdfTextMode}
+            pointerPassthrough={allowRegionClicks}
             onSelectObject={setSelectedObjectId}
             onUpdateObject={updateObject}
             onCanvasClickInsertText={(cx, cy) => {
@@ -400,12 +604,15 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                 item={editingExtractedItem}
                 zoom={zoom}
                 sampledBgColor={sampledBgForPopover}
+                sampledTextColor={sampledTextForPopover}
+                onCopyText={handleCopyText}
                 onCancel={() => setEditingExtractedItem(null)}
-                onCommitReplacement={(replacementText, bgColor) => {
+                onCommitReplacement={(replacementText, bgColor, options) => {
                   commitExtractedTextReplacement(
                     editingExtractedItem,
                     replacementText,
-                    bgColor
+                    bgColor,
+                    options
                   );
                   setEditingExtractedItem(null);
                   useEditorStore.getState().setActiveTool('select');

@@ -68,3 +68,36 @@ export interface RecentDocumentMeta {
   fileSizeBytes: number;
   lastOpenedIso: string;
 }
+
+export type ScriptType = 'english' | 'bengali' | 'mixed';
+
+export type FontRecognitionSource =
+  | 'pdf-metadata'
+  | 'pdf-metadata-fallback'
+  | 'scanned-estimate';
+
+export interface RecognizedFontInfo {
+  id: string;
+  pageId: string;
+  source: FontRecognitionSource;
+  scriptType: ScriptType;
+  sampleText: string;
+  rawFontName: string;
+  matchedFontFamily: string;
+  fontSizePt: number;
+  fontSizePx96: number;
+  fontWeight: 'normal' | 'bold';
+  fontStyle: 'normal' | 'italic';
+  textColor: string;
+  bgColor: string;
+  isUnsupportedFont: boolean;
+  confidenceNote: string;
+  region?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  sourceRegionId?: string;
+}
+

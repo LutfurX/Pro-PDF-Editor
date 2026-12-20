@@ -357,9 +357,245 @@ export function sampleCanvasBackgroundHex(
 
   if (rgbSamples.length === 0) return '#FFFFFF';
 
-  // Pick median brightness sample to ignore accidental neighboring border pixels
+  // Pick brightest perimeter sample to ignore accidental neighboring glyph/border pixels
   rgbSamples.sort((a, b) => a[0] + a[1] + a[2] - (b[0] + b[1] + b[2]));
   const brightest = rgbSamples[rgbSamples.length - 1];
   const toHex = (v: number) => v.toString(16).padStart(2, '0').toUpperCase();
   return `#${toHex(brightest[0])}${toHex(brightest[1])}${toHex(brightest[2])}`;
 }
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function colorDistance(
+  a: [number, number, number],
+  b: [number, number, number]
+): number {
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return Math.sqrt(dr * dr + dg * dg + db * db);
+}
+
+/**
+ * Samples the dominant foreground text/ink color inside a canonical bounding box
+ * by selecting pixels farthest in RGB distance from the sampled background color.
+ */
+export function sampleCanvasTextColorHex(
+  canvas: HTMLCanvasElement | null,
+  canonicalBox: { x: number; y: number; width: number; height: number },
+  zoom: number,
+  bgHex = '#FFFFFF'
+): string {
+  if (!canvas) return '#0F172A';
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '#0F172A';
+
+  const cssWidth = parseFloat(canvas.style.width) || canvas.width;
+  const ratio = cssWidth > 0 ? canvas.width / cssWidth : 1;
+
+  const px = Math.max(0, Math.round(canonicalBox.x * zoom * ratio));
+  const py = Math.max(0, Math.round(canonicalBox.y * zoom * ratio));
+  const pw = Math.max(2, Math.round(canonicalBox.width * zoom * ratio));
+  const ph = Math.max(2, Math.round(canonicalBox.height * zoom * ratio));
+
+  const safeW = Math.min(pw, canvas.width - px);
+  const safeH = Math.min(ph, canvas.height - py);
+  if (safeW < 2 || safeH < 2) return '#0F172A';
+
+  const cleanBg = (bgHex || '#FFFFFF').replace('#', '');
+  const bgRgb: [number, number, number] = [
+    parseInt(cleanBg.slice(0, 2), 16) || 255,
+    parseInt(cleanBg.slice(2, 4), 16) || 255,
+    parseInt(cleanBg.slice(4, 6), 16) || 255,
+  ];
+
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(px, py, safeW, safeH);
+  } catch {
+    return '#0F172A';
+  }
+
+  const candidates: Array<{ r: number; g: number; b: number; dist: number }> = [];
+  const stepX = Math.max(1, Math.floor(safeW / 48));
+  const stepY = Math.max(1, Math.floor(safeH / 24));
+
+  for (let y = 0; y < safeH; y += stepY) {
+    for (let x = 0; x < safeW; x += stepX) {
+      const idx = (y * safeW + x) * 4;
+      const a = imgData.data[idx + 3];
+      if (a < 180) continue;
+      const r = imgData.data[idx];
+      const g = imgData.data[idx + 1];
+      const b = imgData.data[idx + 2];
+      const dist = colorDistance([r, g, b], bgRgb);
+      if (dist > 45) {
+        candidates.push({ r, g, b, dist });
+      }
+    }
+  }
+
+  if (candidates.length === 0) return '#0F172A';
+
+  // Average the top 25% highest-contrast ink pixels to avoid anti-aliased edge washout
+  candidates.sort((a, b) => b.dist - a.dist);
+  const sampleCount = Math.max(1, Math.ceil(candidates.length * 0.25));
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    sumR += candidates[i].r;
+    sumG += candidates[i].g;
+    sumB += candidates[i].b;
+  }
+  return rgbToHex(sumR / sampleCount, sumG / sampleCount, sumB / sampleCount);
+}
+
+export interface ScannedRegionEstimate {
+  fontSizePt: number;
+  fontWeight: 'normal' | 'bold';
+  textColor: string;
+  bgColor: string;
+  inkCoverage: number;
+  estimatedLineCount: number;
+}
+
+/**
+ * Analyzes a user-drawn rectangle over raster/scanned PDF content on the rendered canvas
+ * to estimate font size (in pt), weight (bold vs regular), ink color, and background color.
+ */
+export function analyzeScannedRegion(
+  canvas: HTMLCanvasElement | null,
+  canonicalBox: { x: number; y: number; width: number; height: number },
+  zoom: number
+): ScannedRegionEstimate {
+  const bgColor = sampleCanvasBackgroundHex(canvas, canonicalBox, zoom);
+  const textColor = sampleCanvasTextColorHex(canvas, canonicalBox, zoom, bgColor);
+
+  const fallbackHeight = Math.max(6, canonicalBox.height * 0.72);
+  if (!canvas) {
+    return {
+      fontSizePt: Number(Math.max(6, Math.min(72, fallbackHeight)).toFixed(1)),
+      fontWeight: 'normal',
+      textColor,
+      bgColor,
+      inkCoverage: 0,
+      estimatedLineCount: 1,
+    };
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return {
+      fontSizePt: Number(Math.max(6, Math.min(72, fallbackHeight)).toFixed(1)),
+      fontWeight: 'normal',
+      textColor,
+      bgColor,
+      inkCoverage: 0,
+      estimatedLineCount: 1,
+    };
+  }
+
+  const cssWidth = parseFloat(canvas.style.width) || canvas.width;
+  const ratio = cssWidth > 0 ? canvas.width / cssWidth : 1;
+
+  const px = Math.max(0, Math.round(canonicalBox.x * zoom * ratio));
+  const py = Math.max(0, Math.round(canonicalBox.y * zoom * ratio));
+  const pw = Math.max(4, Math.min(canvas.width - px, Math.round(canonicalBox.width * zoom * ratio)));
+  const ph = Math.max(4, Math.min(canvas.height - py, Math.round(canonicalBox.height * zoom * ratio)));
+
+  const cleanBg = bgColor.replace('#', '');
+  const bgRgb: [number, number, number] = [
+    parseInt(cleanBg.slice(0, 2), 16) || 255,
+    parseInt(cleanBg.slice(2, 4), 16) || 255,
+    parseInt(cleanBg.slice(4, 6), 16) || 255,
+  ];
+
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(px, py, pw, ph);
+  } catch {
+    return {
+      fontSizePt: Number(Math.max(6, Math.min(72, fallbackHeight)).toFixed(1)),
+      fontWeight: 'normal',
+      textColor,
+      bgColor,
+      inkCoverage: 0,
+      estimatedLineCount: 1,
+    };
+  }
+
+  const rowHasInk = new Array<boolean>(ph).fill(false);
+  let totalInkPixels = 0;
+  let activeInkAreaPixels = 0;
+
+  for (let y = 0; y < ph; y++) {
+    let rowInkCount = 0;
+    for (let x = 0; x < pw; x++) {
+      const idx = (y * pw + x) * 4;
+      const dist = colorDistance(
+        [imgData.data[idx], imgData.data[idx + 1], imgData.data[idx + 2]],
+        bgRgb
+      );
+      if (dist > 55) {
+        rowInkCount++;
+        totalInkPixels++;
+      }
+    }
+    if (rowInkCount >= Math.max(1, Math.floor(pw * 0.015))) {
+      rowHasInk[y] = true;
+      activeInkAreaPixels += pw;
+    }
+  }
+
+  // Group consecutive inked rows into text bands (lines)
+  const bands: Array<{ start: number; end: number; height: number }> = [];
+  let inBand = false;
+  let start = 0;
+  for (let y = 0; y < ph; y++) {
+    if (rowHasInk[y] && !inBand) {
+      inBand = true;
+      start = y;
+    } else if (!rowHasInk[y] && inBand) {
+      inBand = false;
+      if (y - start >= 3) {
+        bands.push({ start, end: y - 1, height: y - start });
+      }
+    }
+  }
+  if (inBand && ph - start >= 3) {
+    bands.push({ start, end: ph - 1, height: ph - start });
+  }
+
+  const estimatedLineCount = Math.max(1, bands.length);
+  const avgBandPx =
+    bands.length > 0
+      ? bands.reduce((acc, b) => acc + b.height, 0) / bands.length
+      : ph * 0.72;
+
+  // Convert pixel cap/glyph band height back to canonical PDF points (72 DPI)
+  const ptPerPixel = 1 / Math.max(0.05, zoom * ratio);
+  const estimatedFontSizePt = Math.max(
+    6,
+    Math.min(72, avgBandPx * ptPerPixel * 1.18)
+  );
+  const inkCoverage =
+    activeInkAreaPixels > 0 ? totalInkPixels / activeInkAreaPixels : 0;
+
+  return {
+    fontSizePt: Number(estimatedFontSizePt.toFixed(1)),
+    fontWeight: inkCoverage > 0.34 ? 'bold' : 'normal',
+    textColor,
+    bgColor,
+    inkCoverage: Number(inkCoverage.toFixed(3)),
+    estimatedLineCount,
+  };
+}
+

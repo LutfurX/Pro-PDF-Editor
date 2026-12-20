@@ -7,7 +7,7 @@ import type {
   ImageEditorObject,
   TextEditorObject,
 } from '../../types/editor';
-import { getCssFontStack } from '../../utils/fontManager';
+import { ensureWebFontLoaded, getCssFontStack } from '../../utils/fontManager';
 
 interface FabricTaggedObject extends FabricObject {
   editorObjectId?: string;
@@ -253,6 +253,8 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
             width: obj.coverRect.width * zoom,
             height: obj.coverRect.height * zoom,
             fill: obj.coverRect.color || '#FFFFFF',
+            opacity:
+              obj.coverRect.opacity !== undefined ? obj.coverRect.opacity : 1,
             selectable: false,
             evented: false,
             hoverCursor: 'default',
@@ -272,6 +274,17 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
           const tb = buildFabricTextbox(obj, zoom, customFonts);
           fc.add(tb);
           createdById.set(obj.id, tb);
+          void ensureWebFontLoaded(
+            obj.fontFamily,
+            obj.fontWeight,
+            obj.fontStyle,
+            obj.text
+          ).then(() => {
+            if (cancelled) return;
+            tb.initDimensions();
+            tb.dirty = true;
+            fc.requestRenderAll();
+          });
         } else if (obj.type === 'image' || obj.type === 'signature') {
           try {
             const fImg = await buildFabricImage(obj, zoom);

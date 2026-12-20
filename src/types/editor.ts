@@ -2,6 +2,7 @@ export type ActiveTool =
   | 'select'
   | 'text'
   | 'edit-pdf-text'
+  | 'font-recognize'
   | 'image'
   | 'signature';
 
@@ -11,10 +12,34 @@ export type BuiltInFontFamily =
   | 'Helvetica'
   | 'Arial'
   | 'Times New Roman'
+  | 'Georgia'
+  | 'Verdana'
   | 'Courier'
   | 'Roboto'
   | 'Noto Sans Bengali'
-  | 'Noto Serif Bengali';
+  | 'Noto Serif Bengali'
+  | 'Hind Siliguri'
+  | 'Tiro Bangla'
+  | 'Baloo Da 2'
+  | 'Anek Bangla'
+  | 'Mina'
+  | 'Atma'
+  | 'Galada'
+  | 'Alkatra'
+  | 'Kalpurush'
+  | 'SolaimanLipi'
+  | 'Nikosh'
+  | 'Siyam Rupali'
+  | 'Vrinda'
+  | 'SutonnyMJ';
+
+export interface DefaultTextStyle {
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: 'normal' | 'bold';
+  fontStyle: 'normal' | 'italic';
+  color: string;
+}
 
 export interface CustomFontAsset {
   id: string;
@@ -31,6 +56,8 @@ export interface CoverRectSpec {
   width: number;
   height: number;
   color: string;
+  /** Optional opacity (0 to 1, defaults to 1) for tinted/watermarked backgrounds */
+  opacity?: number;
 }
 
 export interface BaseEditorObject {

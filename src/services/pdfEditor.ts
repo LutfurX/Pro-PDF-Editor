@@ -22,7 +22,10 @@ export function createOverlayTextObject(params: {
   text?: string;
   fontFamily?: string;
   fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
   color?: string;
+  width?: number;
   customFonts?: CustomFontAsset[];
 }): TextEditorObject {
   const initialText = params.text ?? 'Type here';
@@ -41,14 +44,16 @@ export function createOverlayTextObject(params: {
     text: initialText,
     x: Math.max(4, Math.round(params.x * 10) / 10),
     y: Math.max(4, Math.round(params.y * 10) / 10),
-    width: Math.max(120, Math.round(initialText.length * fontSize * 0.62)),
+    width: params.width
+      ? Math.max(48, Math.round(params.width))
+      : Math.max(120, Math.round(initialText.length * fontSize * 0.62)),
     height: Math.round(fontSize * 1.45),
     rotation: 0,
     opacity: 1,
     fontFamily: resolvedFamily,
     fontSize,
-    fontWeight: 'normal',
-    fontStyle: 'normal',
+    fontWeight: params.fontWeight ?? 'normal',
+    fontStyle: params.fontStyle ?? 'normal',
     underline: false,
     color: params.color ?? '#0F172A',
     backgroundColor: 'transparent',
@@ -57,28 +62,44 @@ export function createOverlayTextObject(params: {
   };
 }
 
+export interface ReplacementStyleOptions {
+  textColor?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  coverOpacity?: number;
+}
+
 /**
  * Creates an existing-text replacement object from an `ExtractedTextItem`.
  * Uses tight padding on `coverRect` so adjacent text/lines are never masked,
- * and applies the sampled background color from the PDF page.
+ * and applies the sampled background & foreground colors from the PDF page.
  */
 export function createReplacementFromExtractedItem(
   item: ExtractedTextItem,
   replacementText?: string,
   sampledBgColor = '#FFFFFF',
-  customFonts: CustomFontAsset[] = []
+  customFonts: CustomFontAsset[] = [],
+  options?: ReplacementStyleOptions
 ): TextEditorObject {
   const nextText = replacementText !== undefined ? replacementText : item.text;
+  const requestedFamily = options?.fontFamily ?? item.mappedFontFamily;
   const { resolvedFamily } = resolveFontForText(
-    item.mappedFontFamily,
+    requestedFamily,
     nextText,
     customFonts
   );
 
-  // Tight cover box over original glyph bounds (+1pt horizontal, +0.8pt vertical)
+  // Tight cover box over original glyph bounds (+1.2pt horizontal, +0.8pt vertical)
   // to cleanly cover anti-aliased glyph edges without touching neighboring lines/columns.
   const padX = 1.2;
   const padY = 0.8;
+  const fontSize = options?.fontSize ?? item.fontSize;
+  const coverOpacity =
+    options?.coverOpacity !== undefined
+      ? Math.max(0, Math.min(1, options.coverOpacity))
+      : 1;
 
   return {
     id: makeId('obj_rep'),
@@ -91,22 +112,23 @@ export function createReplacementFromExtractedItem(
     x: Number(item.x.toFixed(2)),
     y: Number(item.y.toFixed(2)),
     width: Number(Math.max(item.width + 16, 48).toFixed(2)),
-    height: Number(Math.max(item.height, item.fontSize * 1.2).toFixed(2)),
+    height: Number(Math.max(item.height, fontSize * 1.2).toFixed(2)),
     coverRect: {
       x: Number(Math.max(0, item.x - padX).toFixed(2)),
       y: Number(Math.max(0, item.y - padY).toFixed(2)),
       width: Number((item.width + padX * 2).toFixed(2)),
       height: Number((item.height + padY * 2).toFixed(2)),
       color: sampledBgColor || item.sampledBgColor || '#FFFFFF',
+      opacity: coverOpacity,
     },
     rotation: 0,
     opacity: 1,
     fontFamily: resolvedFamily,
-    fontSize: item.fontSize,
-    fontWeight: item.fontWeight,
-    fontStyle: item.fontStyle,
+    fontSize,
+    fontWeight: options?.fontWeight ?? item.fontWeight,
+    fontStyle: options?.fontStyle ?? item.fontStyle,
     underline: false,
-    color: '#0F172A',
+    color: options?.textColor ?? '#0F172A',
     backgroundColor: 'transparent',
     textAlign: 'left',
     lineHeight: 1.18,

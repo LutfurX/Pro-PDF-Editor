@@ -26,6 +26,9 @@ import {
   BUILT_IN_FONTS,
   containsBengali,
   containsNonWinAnsi,
+  ensureWebFontLoaded,
+  getCssFontStack,
+  getFontOption,
   loadBuiltInFontBytes,
 } from '../utils/fontManager';
 
@@ -360,7 +363,7 @@ export async function exportEditedPdf(
           height: obj.coverRect.height,
           color: hexToRgbColor(obj.coverRect.color || '#FFFFFF'),
           rotate: degrees(coverPlacement.angleDegrees),
-          opacity: 1,
+          opacity: obj.coverRect.opacity !== undefined ? obj.coverRect.opacity : 1,
         });
       }
     }
@@ -369,9 +372,11 @@ export async function exportEditedPdf(
     for (const obj of pageObjects) {
       if (obj.type === 'text' || obj.type === 'text-replacement') {
         await drawTextEditorObjectOnPage(
+          outDoc,
           outPage,
           obj,
           pageCoordRef,
+          customFonts,
           resolveEmbeddedFont
         );
       } else if (obj.type === 'image' || obj.type === 'signature') {
@@ -391,7 +396,129 @@ export async function exportEditedPdf(
   };
 }
 
+function shouldUseHarfBuzzCanvasExport(obj: TextEditorObject): boolean {
+  if (typeof document === 'undefined') return false;
+  if (containsBengali(obj.text)) return true;
+  const option = getFontOption(obj.fontFamily);
+  if (option?.supportsBengali || option?.webOnly) return true;
+  return false;
+}
+
+function wrapCanvasLines(
+  text: string,
+  ctx: CanvasRenderingContext2D,
+  maxWidth: number
+): string[] {
+  const paragraphs = (text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines: string[] = [];
+  const effectiveMax = Math.max(16, maxWidth);
+
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    const words = para.split(' ');
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= effectiveMax || !current) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines.length > 0 ? lines : [''];
+}
+
+/**
+ * Renders Bengali or web-only Google/OS fonts through the browser's native HarfBuzz
+ * text shaper onto a 4x (288 DPI) transparent canvas PNG. This completely avoids
+ * @pdf-lib/fontkit v1.1.1's Indic vowel reordering bugs (ো, ৌ, ি, ে, ৈ).
+ */
+async function renderTextObjectToHighDpiPng(
+  obj: TextEditorObject,
+  customFonts: CustomFontAsset[]
+): Promise<{
+  bytes: Uint8Array;
+  boxWidthPt: number;
+  boxHeightPt: number;
+  padXPt: number;
+  padTopPt: number;
+}> {
+  await ensureWebFontLoaded(obj.fontFamily, obj.fontWeight, obj.fontStyle, obj.text);
+
+  const dpiScale = 4; // 72 * 4 = 288 DPI print-quality raster
+  const cssStack = getCssFontStack(obj.fontFamily, customFonts);
+  const fontCss = `${obj.fontStyle} ${obj.fontWeight} ${obj.fontSize}px ${cssStack}`;
+
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d')!;
+  mCtx.font = fontCss;
+
+  const lines = wrapCanvasLines(obj.text, mCtx, obj.width);
+  const lineStepPt = obj.fontSize * (obj.lineHeight || 1.2);
+  const maxLineWidthPt = lines.reduce(
+    (max, line) => Math.max(max, mCtx.measureText(line).width),
+    obj.width
+  );
+
+  // Generous vertical/horizontal padding so Bengali matras (ি, ী, ু, ূ, ৃ, ঁ, রেফ) never clip
+  const padXPt = 4;
+  const padTopPt = Math.max(3, obj.fontSize * 0.35);
+  const padBottomPt = Math.max(4, obj.fontSize * 0.45);
+  const boxWidthPt = Math.max(obj.width, maxLineWidthPt) + padXPt * 2;
+  const contentHeightPt = Math.max(
+    obj.fontSize * 1.25,
+    lines.length * lineStepPt
+  );
+  const boxHeightPt = contentHeightPt + padTopPt + padBottomPt;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(boxWidthPt * dpiScale));
+  canvas.height = Math.max(1, Math.ceil(boxHeightPt * dpiScale));
+
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(dpiScale, dpiScale);
+  ctx.font = fontCss;
+  ctx.fillStyle = obj.color || '#0F172A';
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const lw = ctx.measureText(line).width;
+    let drawX = padXPt;
+    if (obj.textAlign === 'center') {
+      drawX = padXPt + Math.max(0, (obj.width - lw) / 2);
+    } else if (obj.textAlign === 'right') {
+      drawX = padXPt + Math.max(0, obj.width - lw);
+    }
+    const drawY = padTopPt + i * lineStepPt;
+    ctx.fillText(line, drawX, drawY);
+
+    if (obj.underline && lw > 0) {
+      const uy = drawY + obj.fontSize * 1.02;
+      ctx.fillRect(drawX, uy, lw, Math.max(0.75, obj.fontSize * 0.06));
+    }
+  }
+
+  const dataUrl = canvas.toDataURL('image/png');
+  return {
+    bytes: dataUrlToUint8Array(dataUrl),
+    boxWidthPt,
+    boxHeightPt,
+    padXPt,
+    padTopPt,
+  };
+}
+
 async function drawTextEditorObjectOnPage(
+  outDoc: PDFDocument,
   outPage: PDFPage,
   obj: TextEditorObject,
   pageCoordRef: {
@@ -402,6 +529,7 @@ async function drawTextEditorObjectOnPage(
     mediaBoxX: number;
     mediaBoxY: number;
   },
+  customFonts: CustomFontAsset[],
   resolveEmbeddedFont: (o: TextEditorObject) => Promise<PDFFont>
 ): Promise<void> {
   // Optional background highlight box
@@ -428,6 +556,31 @@ async function drawTextEditorObjectOnPage(
   }
 
   if (!obj.text) return;
+
+  // Browser path: render Bengali & web/OS-only fonts via native HarfBuzz shaping at 288 DPI
+  if (shouldUseHarfBuzzCanvasExport(obj)) {
+    const png = await renderTextObjectToHighDpiPng(obj, customFonts);
+    const embeddedPng = await outDoc.embedPng(png.bytes);
+    const placement = canonicalBoxToPdfPlacement(
+      {
+        x: obj.x - png.padXPt,
+        y: obj.y - png.padTopPt,
+        width: png.boxWidthPt,
+        height: png.boxHeightPt,
+      },
+      obj.rotation,
+      pageCoordRef
+    );
+    outPage.drawImage(embeddedPng, {
+      x: placement.x,
+      y: placement.y,
+      width: png.boxWidthPt,
+      height: png.boxHeightPt,
+      opacity: obj.opacity,
+      rotate: degrees(placement.angleDegrees),
+    });
+    return;
+  }
 
   const pdfFont = await resolveEmbeddedFont(obj);
   const lines = wrapTextLines(obj.text, pdfFont, obj.fontSize, obj.width);

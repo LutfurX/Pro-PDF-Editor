@@ -229,8 +229,9 @@ export const ExportDialog: React.FC = () => {
               <strong className="font-mono tabular-nums">{totalEditsCount}</strong>
             </div>
             <div>
-              Preserves original page dimensions, rotations, embedded fonts
-              (English & Bengali), images, and signatures via pdf-lib.
+              Preserves original page dimensions, rotations, images, and
+              signatures via pdf-lib. Bengali and web fonts export with 288 DPI
+              native HarfBuzz shaping so conjuncts and vowel marks stay exact.
             </div>
           </div>
 
