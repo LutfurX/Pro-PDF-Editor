@@ -347,10 +347,30 @@ export async function exportEditedPdf(
 
     const pageObjects = objectsByPage[pageDesc.id] || [];
 
-    // Pass 1: Draw all cover rectangles for `text-replacement` objects first
-    // so replacement masks never obscure newly overlaid text!
+    // Pass 1: Draw all erase masks and `text-replacement` cover rectangles first
+    // so removed-text masks never obscure newly overlaid text, images, or signatures!
     for (const obj of pageObjects) {
-      if (obj.type === 'text-replacement' && obj.coverRect) {
+      if (obj.type === 'erase') {
+        const erasePlacement = canonicalBoxToPdfPlacement(
+          {
+            x: obj.x,
+            y: obj.y,
+            width: obj.width,
+            height: obj.height,
+          },
+          obj.rotation,
+          pageCoordRef
+        );
+        outPage.drawRectangle({
+          x: erasePlacement.x,
+          y: erasePlacement.y,
+          width: obj.width,
+          height: obj.height,
+          color: hexToRgbColor(obj.color || '#FFFFFF'),
+          rotate: degrees(erasePlacement.angleDegrees),
+          opacity: obj.opacity !== undefined ? obj.opacity : 1,
+        });
+      } else if (obj.type === 'text-replacement' && obj.coverRect) {
         const coverPlacement = canonicalBoxToPdfPlacement(
           obj.coverRect,
           0,

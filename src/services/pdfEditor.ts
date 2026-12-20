@@ -1,6 +1,7 @@
 import type {
   CustomFontAsset,
   EditorObject,
+  EraseEditorObject,
   ImageEditorObject,
   TextEditorObject,
 } from '../types/editor';
@@ -136,6 +137,40 @@ export function createReplacementFromExtractedItem(
 }
 
 /**
+ * Creates a non-destructive erase (whiteout) mask rectangle at canonical PDF coordinates.
+ * Drawn underneath all text, image, and signature layers so new text can always be placed on top.
+ */
+export function createEraseMaskObject(params: {
+  pageId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color?: string;
+  opacity?: number;
+  sourceRegionId?: string;
+  originalText?: string;
+}): EraseEditorObject {
+  return {
+    id: makeId('obj_erase'),
+    pageId: params.pageId,
+    type: 'erase',
+    x: Number(Math.max(0, params.x).toFixed(2)),
+    y: Number(Math.max(0, params.y).toFixed(2)),
+    width: Number(Math.max(8, params.width).toFixed(2)),
+    height: Number(Math.max(6, params.height).toFixed(2)),
+    rotation: 0,
+    opacity:
+      params.opacity !== undefined
+        ? Math.max(0, Math.min(1, params.opacity))
+        : 1,
+    color: params.color || '#FFFFFF',
+    sourceRegionId: params.sourceRegionId,
+    originalText: params.originalText,
+  };
+}
+
+/**
  * Duplicates any EditorObject with a slight diagonal offset (+14pt, +14pt).
  * Note: duplicating a `text-replacement` converts the duplicate to a standalone `'text'`
  * overlay so it doesn't carry over an unrelated `coverRect`.
@@ -149,6 +184,16 @@ export function duplicateEditorObject(obj: EditorObject): EditorObject {
       sourceRegionId: undefined,
       originalText: undefined,
       coverRect: undefined,
+      x: Number((obj.x + 14).toFixed(2)),
+      y: Number((obj.y + 14).toFixed(2)),
+    };
+  }
+  if (obj.type === 'erase') {
+    return {
+      ...obj,
+      id: makeId('obj_erase'),
+      sourceRegionId: undefined,
+      originalText: undefined,
       x: Number((obj.x + 14).toFixed(2)),
       y: Number((obj.y + 14).toFixed(2)),
     };

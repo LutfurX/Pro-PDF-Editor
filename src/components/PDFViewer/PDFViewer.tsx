@@ -7,6 +7,7 @@ import {
   EyeOff,
   Loader2,
   ScanSearch,
+  Eraser,
 } from 'lucide-react';
 import { useEditorStore } from '../../store/editorStore';
 import { useEditor } from '../../hooks/useEditor';
@@ -48,6 +49,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
   const [sampledBgForPopover, setSampledBgForPopover] = useState('#FFFFFF');
   const [sampledTextForPopover, setSampledTextForPopover] = useState('#0F172A');
   const [dragRect, setDragRect] = useState<DragRectState | null>(null);
+  const [eraseDragRect, setEraseDragRect] = useState<DragRectState | null>(null);
 
   const pages = useEditorStore((s) => s.pages);
   const currentPageIndex = useEditorStore((s) => s.currentPageIndex);
@@ -81,6 +83,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
     currentPage,
     currentPageObjects,
     insertTextAt,
+    removeAreaWithMask,
+    addTextInErasedArea,
     commitExtractedTextReplacement,
     updateObject,
   } = useEditor();
@@ -148,8 +152,16 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
 
   const replacedRegionIds = new Set(
     currentPageObjects
-      .filter((o) => o.type === 'text-replacement' && o.sourceRegionId)
-      .map((o) => (o.type === 'text-replacement' ? o.sourceRegionId! : ''))
+      .filter(
+        (o) =>
+          (o.type === 'text-replacement' || o.type === 'erase') &&
+          o.sourceRegionId
+      )
+      .map((o) =>
+        o.type === 'text-replacement' || o.type === 'erase'
+          ? o.sourceRegionId!
+          : ''
+      )
   );
 
   const handleCopyText = (text: string) => {
@@ -315,9 +327,63 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
     setEditingExtractedItem(null);
   };
 
+  const handleErasePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activeTool !== 'erase') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvasWidthPx, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(canvasHeightPx, e.clientY - rect.top));
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setEraseDragRect({ startX: x, startY: y, currentX: x, currentY: y });
+  };
+
+  const handleErasePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!eraseDragRect) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvasWidthPx, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(canvasHeightPx, e.clientY - rect.top));
+    setEraseDragRect((prev) =>
+      prev ? { ...prev, currentX: x, currentY: y } : null
+    );
+  };
+
+  const handleErasePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!eraseDragRect) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if capture was already released
+    }
+
+    const leftPx = Math.min(eraseDragRect.startX, eraseDragRect.currentX);
+    const topPx = Math.min(eraseDragRect.startY, eraseDragRect.currentY);
+    const widthPx = Math.abs(eraseDragRect.currentX - eraseDragRect.startX);
+    const heightPx = Math.abs(eraseDragRect.currentY - eraseDragRect.startY);
+    setEraseDragRect(null);
+
+    if (widthPx < 8 || heightPx < 6) {
+      return;
+    }
+
+    const canonicalBox = {
+      x: Number((leftPx / zoom).toFixed(2)),
+      y: Number((topPx / zoom).toFixed(2)),
+      width: Number((widthPx / zoom).toFixed(2)),
+      height: Number((heightPx / zoom).toFixed(2)),
+    };
+
+    const bgHex = sampleCanvasBackgroundHex(
+      pdfCanvasRef.current,
+      canonicalBox,
+      zoom
+    );
+    removeAreaWithMask(canonicalBox, { color: bgHex, opacity: 1 });
+  };
+
   const isEditPdfTextMode = activeTool === 'edit-pdf-text';
   const isFontRecognizeMode = activeTool === 'font-recognize';
-  const allowRegionClicks = isEditPdfTextMode || isFontRecognizeMode;
+  const isEraseMode = activeTool === 'erase';
+  const allowRegionClicks =
+    isEditPdfTextMode || isFontRecognizeMode || isEraseMode;
 
   const normalizedDragOverlay = dragRect
     ? {
@@ -325,6 +391,15 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
         top: Math.min(dragRect.startY, dragRect.currentY),
         width: Math.abs(dragRect.currentX - dragRect.startX),
         height: Math.abs(dragRect.currentY - dragRect.startY),
+      }
+    : null;
+
+  const normalizedEraseOverlay = eraseDragRect
+    ? {
+        left: Math.min(eraseDragRect.startX, eraseDragRect.currentX),
+        top: Math.min(eraseDragRect.startY, eraseDragRect.currentY),
+        width: Math.abs(eraseDragRect.currentX - eraseDragRect.startX),
+        height: Math.abs(eraseDragRect.currentY - eraseDragRect.startY),
       }
     : null;
 
@@ -414,10 +489,17 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
         )}
 
         {/* Contextual Mode Status Bar */}
-        {(extractedItems.length > 0 || isFontRecognizeMode) && (
+        {(extractedItems.length > 0 || isFontRecognizeMode || isEraseMode) && (
           <div className="rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-600 dark:text-slate-300 inline-flex items-center gap-2">
-              {isFontRecognizeMode ? (
+              {isEraseMode ? (
+                <>
+                  <Eraser className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                  <span>
+                    <strong>Remove Text Mode:</strong> Click any highlighted line or drag a box over any text/stamp to remove it. Afterwards click <strong>Add Text Here</strong> or switch to <strong>Text Tool</strong> to type in that exact spot.
+                  </span>
+                </>
+              ) : isFontRecognizeMode ? (
                 <>
                   <ScanSearch className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>
@@ -430,7 +512,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                 </span>
               ) : (
                 <span>
-                  Detected <strong className="font-mono tabular-nums">{extractedItems.length}</strong> selectable PDF text regions on this page. Switch to <strong>Edit PDF Text</strong> or <strong>Font Recognize</strong> to inspect.
+                  Detected <strong className="font-mono tabular-nums">{extractedItems.length}</strong> selectable PDF text regions on this page. Switch to <strong>Edit PDF Text</strong>, <strong>Remove Text</strong>, or <strong>Font Recognize</strong> to inspect.
                 </span>
               )}
             </span>
@@ -497,12 +579,16 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                     key={item.id}
                     type="button"
                     aria-label={
-                      isFontRecognizeMode
+                      isEraseMode
+                        ? `Remove PDF text: ${item.text.slice(0, 60)}`
+                        : isFontRecognizeMode
                         ? `Inspect font: ${item.text.slice(0, 60)}`
                         : `Edit PDF text: ${item.text.slice(0, 60)}`
                     }
                     title={
-                      isFontRecognizeMode
+                      isEraseMode
+                        ? `Click to remove "${item.text}"`
+                        : isFontRecognizeMode
                         ? `Click to detect font for "${item.text}"`
                         : isEditPdfTextMode
                         ? `Click to edit "${item.text}"`
@@ -510,6 +596,28 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                     }
                     onClick={(e) => {
                       e.stopPropagation();
+                      if (isEraseMode) {
+                        const bgHex = sampleCanvasBackgroundHex(
+                          pdfCanvasRef.current,
+                          item,
+                          zoom
+                        );
+                        removeAreaWithMask(
+                          {
+                            x: Math.max(0, item.x - 1.2),
+                            y: Math.max(0, item.y - 0.8),
+                            width: item.width + 2.4,
+                            height: item.height + 1.6,
+                          },
+                          {
+                            color: bgHex,
+                            opacity: 1,
+                            sourceRegionId: item.id,
+                            originalText: item.text,
+                          }
+                        );
+                        return;
+                      }
                       if (isFontRecognizeMode) {
                         recognizeExtractedItem(item);
                         return;
@@ -541,6 +649,8 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                         ? 'ring-2 ring-emerald-600 bg-emerald-500/20'
                         : isSelectedForPopover
                         ? 'ring-2 ring-blue-600 bg-blue-500/15'
+                        : isEraseMode
+                        ? 'border border-dashed border-rose-500/70 bg-rose-500/5 hover:bg-rose-500/20 hover:border-rose-600'
                         : isFontRecognizeMode
                         ? 'border border-dashed border-emerald-500/70 bg-emerald-500/5 hover:bg-emerald-500/20 hover:border-emerald-600'
                         : isEditPdfTextMode
@@ -590,6 +700,30 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
             </div>
           )}
 
+          {/* Layer 2c: Drag-to-Erase Layer for Removing Arbitrary Text or Stamps */}
+          {isEraseMode && (
+            <div
+              data-testid="erase-drag-layer"
+              onPointerDown={handleErasePointerDown}
+              onPointerMove={handleErasePointerMove}
+              onPointerUp={handleErasePointerUp}
+              onPointerCancel={() => setEraseDragRect(null)}
+              className="absolute inset-0 z-[25] cursor-crosshair"
+            >
+              {normalizedEraseOverlay && (
+                <div
+                  style={{
+                    left: `${normalizedEraseOverlay.left}px`,
+                    top: `${normalizedEraseOverlay.top}px`,
+                    width: `${normalizedEraseOverlay.width}px`,
+                    height: `${normalizedEraseOverlay.height}px`,
+                  }}
+                  className="absolute border-2 border-dashed border-rose-600 bg-rose-500/15 pointer-events-none"
+                />
+              )}
+            </div>
+          )}
+
           {/* Layer 3: Interactive Fabric.js Overlay Canvas */}
           <FabricOverlayCanvas
             widthPx={canvasWidthPx}
@@ -605,6 +739,9 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
             onCanvasClickInsertText={(cx, cy) => {
               insertTextAt(cx, cy, 'New Text');
             }}
+            onAddTextInErasedArea={(eraseObj) => {
+              addTextInErasedArea(eraseObj, 'New Text');
+            }}
           />
 
           {/* Layer 4: Contextual Popover for Replacing Existing PDF Text */}
@@ -618,12 +755,32 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
                 onCopyText={handleCopyText}
                 onCancel={() => setEditingExtractedItem(null)}
                 onCommitReplacement={(replacementText, bgColor, options) => {
-                  commitExtractedTextReplacement(
-                    editingExtractedItem,
-                    replacementText,
-                    bgColor,
-                    options
-                  );
+                  if (replacementText.trim() === '') {
+                    removeAreaWithMask(
+                      {
+                        x: Math.max(0, editingExtractedItem.x - 1.2),
+                        y: Math.max(0, editingExtractedItem.y - 0.8),
+                        width: editingExtractedItem.width + 2.4,
+                        height: editingExtractedItem.height + 1.6,
+                      },
+                      {
+                        color: bgColor || '#FFFFFF',
+                        opacity:
+                          options?.coverOpacity !== undefined
+                            ? options.coverOpacity
+                            : 1,
+                        sourceRegionId: editingExtractedItem.id,
+                        originalText: editingExtractedItem.text,
+                      }
+                    );
+                  } else {
+                    commitExtractedTextReplacement(
+                      editingExtractedItem,
+                      replacementText,
+                      bgColor,
+                      options
+                    );
+                  }
                   setEditingExtractedItem(null);
                   useEditorStore.getState().setActiveTool('select');
                 }}

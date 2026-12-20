@@ -2,6 +2,7 @@ export type ActiveTool =
   | 'select'
   | 'text'
   | 'edit-pdf-text'
+  | 'erase'
   | 'font-recognize'
   | 'image'
   | 'signature';
@@ -111,7 +112,20 @@ export interface ImageEditorObject extends BaseEditorObject {
   naturalHeight: number;
 }
 
-export type EditorObject = TextEditorObject | ImageEditorObject;
+export interface EraseEditorObject extends BaseEditorObject {
+  type: 'erase';
+  /** Mask fill color (auto-sampled from PDF background, editable for watermarks/tinted paper) */
+  color: string;
+  /** Linked ExtractedTextItem ID if created from an existing/OCR text line */
+  sourceRegionId?: string;
+  /** Original masked text for reference when restoring */
+  originalText?: string;
+}
+
+export type EditorObject =
+  | TextEditorObject
+  | ImageEditorObject
+  | EraseEditorObject;
 
 export interface ExportOptions {
   fileName: string;

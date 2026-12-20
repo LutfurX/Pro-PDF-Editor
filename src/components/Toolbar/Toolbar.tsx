@@ -17,6 +17,7 @@ import {
   Moon,
   Home,
   ScanSearch,
+  Eraser,
 } from 'lucide-react';
 import { useEditorStore } from '../../store/editorStore';
 import { useHistory } from '../../hooks/useHistory';
@@ -93,14 +94,16 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
   const toolButtons: Array<{
     id: ActiveTool;
     label: string;
+    shortLabel?: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: 'select', label: 'Select', icon: MousePointer2 },
-    { id: 'edit-pdf-text', label: 'Edit PDF Text', icon: FilePenLine },
-    { id: 'font-recognize', label: 'Font Recognize', icon: ScanSearch },
-    { id: 'text', label: 'Text Tool', icon: Type },
+    { id: 'edit-pdf-text', label: 'Edit PDF Text', shortLabel: 'Edit Text', icon: FilePenLine },
+    { id: 'erase', label: 'Remove Text', shortLabel: 'Remove', icon: Eraser },
+    { id: 'font-recognize', label: 'Font Recognize', shortLabel: 'Fonts', icon: ScanSearch },
+    { id: 'text', label: 'Text Tool', shortLabel: 'Text', icon: Type },
     { id: 'image', label: 'Image', icon: ImagePlus },
-    { id: 'signature', label: 'Signature', icon: PenTool },
+    { id: 'signature', label: 'Signature', shortLabel: 'Sign', icon: PenTool },
   ];
 
   return (
@@ -188,7 +191,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
         aria-label="PDF Editing Tools"
         className="flex items-center gap-0.5 p-1 bg-slate-100 dark:bg-slate-800/90 rounded-lg shrink-0"
       >
-        {toolButtons.map(({ id, label, icon: Icon }) => {
+        {toolButtons.map(({ id, label, shortLabel, icon: Icon }) => {
           const isActive = activeTool === id;
           return (
             <button
@@ -200,12 +203,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({ onFitPage }) => {
               title={label}
               className={`inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isActive
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                  ? id === 'erase'
+                    ? 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 shadow-xs'
+                    : 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden lg:inline">{label}</span>
+              <span className="hidden lg:inline">{shortLabel ?? label}</span>
             </button>
           );
         })}

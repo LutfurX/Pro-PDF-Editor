@@ -4,6 +4,7 @@ import type {
   ActiveTool,
   CustomFontAsset,
   EditorObject,
+  EraseEditorObject,
   ImageEditorObject,
   TextEditorObject,
 } from '../../types/editor';
@@ -32,6 +33,7 @@ interface FabricOverlayCanvasProps {
     coalesceKey?: string
   ) => void;
   onCanvasClickInsertText: (canonicalX: number, canonicalY: number) => void;
+  onAddTextInErasedArea?: (eraseObj: EraseEditorObject) => void;
 }
 
 export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
@@ -46,6 +48,7 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
   onSelectObject,
   onUpdateObject,
   onCanvasClickInsertText,
+  onAddTextInErasedArea,
 }) => {
   const htmlCanvasRef = useRef<HTMLCanvasElement>(null);
   const fabricCanvasRef = useRef<Canvas | null>(null);
@@ -64,6 +67,8 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
   onUpdateRef.current = onUpdateObject;
   const onInsertTextRef = useRef(onCanvasClickInsertText);
   onInsertTextRef.current = onCanvasClickInsertText;
+  const onAddTextInErasedRef = useRef(onAddTextInErasedArea);
+  onAddTextInErasedRef.current = onAddTextInErasedArea;
 
   // 1. Mount Fabric.js Canvas once
   useEffect(() => {
@@ -100,6 +105,20 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
         const pt = fc.getScenePoint(opt.e);
         const currentZoom = zoomRef.current || 1;
         onInsertTextRef.current(pt.x / currentZoom, pt.y / currentZoom);
+      }
+    });
+
+    fc.on('mouse:dblclick', (opt) => {
+      if (activeToolRef.current !== 'select') return;
+      const target = opt.target as FabricTaggedObject | undefined;
+      if (!target || target.editorObjectType !== 'erase' || !target.editorObjectId) {
+        return;
+      }
+      const storeObj = objectsRef.current.find(
+        (o) => o.id === target.editorObjectId
+      );
+      if (storeObj && storeObj.type === 'erase') {
+        onAddTextInErasedRef.current?.(storeObj);
       }
     });
 
@@ -151,11 +170,29 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
       } else {
         const scaledWidth = target.getScaledWidth();
         const scaledHeight = target.getScaledHeight();
+        const isEraseRect = target.editorObjectType === 'erase';
+        const nextW = Number(
+          Math.max(isEraseRect ? 8 : 16, scaledWidth / currentZoom).toFixed(2)
+        );
+        const nextH = Number(
+          Math.max(isEraseRect ? 6 : 16, scaledHeight / currentZoom).toFixed(2)
+        );
+
+        if (isEraseRect) {
+          target.set({
+            scaleX: 1,
+            scaleY: 1,
+            width: nextW * currentZoom,
+            height: nextH * currentZoom,
+          });
+          fc.requestRenderAll();
+        }
+
         onUpdateRef.current(objId, {
           x: Number(((target.left || 0) / currentZoom).toFixed(2)),
           y: Number(((target.top || 0) / currentZoom).toFixed(2)),
-          width: Number(Math.max(16, scaledWidth / currentZoom).toFixed(2)),
-          height: Number(Math.max(16, scaledHeight / currentZoom).toFixed(2)),
+          width: nextW,
+          height: nextH,
           rotation: Number((target.angle || 0).toFixed(1)),
         });
       }
@@ -242,7 +279,10 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
       isInternalSyncRef.current = true;
       fc.clear();
 
-      // Pass 1: Add non-interactive coverRect masks for `text-replacement` objects
+      const createdById = new Map<string, FabricTaggedObject>();
+      const allowEraseInteraction = activeTool !== 'text';
+
+      // Pass 1: Add coverRect masks & standalone erase masks underneath all text/images/signatures
       for (const obj of objects) {
         if (obj.type === 'text-replacement' && obj.coverRect) {
           const mask = new Rect({
@@ -261,11 +301,41 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
           }) as Rect & FabricTaggedObject;
           mask.isCoverMask = true;
           fc.add(mask);
+        } else if (obj.type === 'erase') {
+          const rect = new Rect({
+            originX: 'left',
+            originY: 'top',
+            left: obj.x * zoom,
+            top: obj.y * zoom,
+            width: Math.max(8, obj.width * zoom),
+            height: Math.max(6, obj.height * zoom),
+            fill: obj.color || '#FFFFFF',
+            opacity: obj.opacity !== undefined ? obj.opacity : 1,
+            angle: obj.rotation || 0,
+            selectable: allowEraseInteraction,
+            evented: allowEraseInteraction,
+            hoverCursor: allowEraseInteraction ? 'move' : 'text',
+            stroke: allowEraseInteraction ? '#94A3B8' : undefined,
+            strokeDashArray: allowEraseInteraction ? [4, 3] : undefined,
+            strokeWidth: allowEraseInteraction ? 1 : 0,
+            strokeUniform: true,
+            cornerColor: '#E11D48',
+            borderColor: '#E11D48',
+            cornerStyle: 'circle',
+            cornerSize: 8,
+            transparentCorners: false,
+          }) as Rect & FabricTaggedObject;
+          rect.editorObjectId = obj.id;
+          rect.editorObjectType = 'erase';
+          rect.isCoverMask = true;
+          fc.add(rect);
+          if (allowEraseInteraction) {
+            createdById.set(obj.id, rect);
+          }
         }
       }
 
       // Pass 2: Add interactive text, replacement text, images, and signatures
-      const createdById = new Map<string, FabricTaggedObject>();
 
       for (const obj of objects) {
         if (cancelled) return;
@@ -313,7 +383,7 @@ export const FabricOverlayCanvas: React.FC<FabricOverlayCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [objects, zoom, selectedObjectId, customFonts]);
+  }, [objects, zoom, selectedObjectId, customFonts, activeTool]);
 
   return (
     <div

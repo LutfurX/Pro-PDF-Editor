@@ -27,13 +27,16 @@ import {
   resolveFontForText,
 } from '../utils/fontManager';
 import {
+  createEraseMaskObject,
   createOverlayTextObject,
   createReplacementFromExtractedItem,
+  duplicateEditorObject,
 } from './pdfEditor';
 import { exportEditedPdf } from './pdfExporter';
 import { filterAndMapOcrLines } from './ocrService';
 import { generateMultiPageSamplePdf } from './samplePdfGenerator';
 import { useEditorStore } from '../store/editorStore';
+import { getContrastingTextColor } from '../hooks/useEditor';
 import type { PageDescriptor } from '../types/pdf';
 
 // Minimal valid 1x1 transparent PNG data URL for deterministic image/signature tests
@@ -472,6 +475,82 @@ test('filterAndMapOcrLines rejects noisy logo/stamp boxes and keeps real English
   assert.equal(items[0].mappedFontFamily, 'Helvetica');
   assert.equal(items[1].mappedFontFamily, 'Noto Sans Bengali');
   assert.equal(items[1].isUnsupportedFont, true);
+});
+
+test('Erase mask creation, duplication, deduplication, and Pass-1 mask + Pass-2 text PDF export', async () => {
+  const { bytes: sampleBytes } = await generateMultiPageSamplePdf();
+  const pages = [makeBasePageDescriptor('main', 0)];
+
+  const eraseMask = createEraseMaskObject({
+    pageId: pages[0].id,
+    x: 48,
+    y: 118,
+    width: 240,
+    height: 26,
+    color: '#F8FAFC',
+    opacity: 0.9,
+    sourceRegionId: 'txt_sample_erase',
+    originalText: 'Old heading to remove',
+  });
+
+  assert.equal(eraseMask.type, 'erase');
+  assert.equal(eraseMask.color, '#F8FAFC');
+  assert.equal(eraseMask.opacity, 0.9);
+  assert.equal(eraseMask.sourceRegionId, 'txt_sample_erase');
+
+  const duplicated = duplicateEditorObject(eraseMask);
+  assert.equal(duplicated.type, 'erase');
+  assert.equal(duplicated.x, 62);
+  assert.equal(duplicated.y, 132);
+  assert.equal(duplicated.sourceRegionId, undefined);
+  assert.equal(duplicated.originalText, undefined);
+
+  // Store deduplication: adding a new erase mask for the same sourceRegionId replaces the previous one
+  useEditorStore.getState().initializeDocument({
+    name: 'EraseTest.pdf',
+    sourceId: 'main',
+    bytes: sampleBytes,
+    pages,
+    fileSizeBytes: sampleBytes.byteLength,
+  });
+  useEditorStore.getState().addObject(eraseMask);
+  useEditorStore
+    .getState()
+    .addObject({ ...eraseMask, id: 'obj_erase_updated', opacity: 1 });
+  const storedObjs = useEditorStore.getState().objectsByPage[pages[0].id];
+  assert.equal(storedObjs.length, 1);
+  assert.equal(storedObjs[0].id, 'obj_erase_updated');
+
+  // Place new text right on top of the erased area (even in opposite array order, Pass 1 draws erase underneath Pass 2 text)
+  const replacementOnTop = createOverlayTextObject({
+    pageId: pages[0].id,
+    x: eraseMask.x + 2,
+    y: eraseMask.y + 2,
+    text: 'BRAND NEW TEXT IN ERASED SPOT',
+    fontFamily: 'Helvetica',
+    fontSize: 16,
+  });
+
+  const exported = await exportEditedPdf({
+    pages,
+    sourceBytesMap: { main: sampleBytes },
+    objectsByPage: {
+      [pages[0].id]: [replacementOnTop, storedObjs[0]],
+    },
+  });
+
+  assert.equal(exported.exportedPageCount, 1);
+  const extractedPages = await extractTextStringsFromBytes(exported.bytes);
+  assert.ok(
+    extractedPages[0].includes('BRAND NEW TEXT IN ERASED SPOT'),
+    'Exported PDF must keep new text placed inside the erased area'
+  );
+
+  // Contrasting ink color check for text placed over dark vs. light erase masks
+  assert.equal(getContrastingTextColor('#0F1729'), '#FFFFFF');
+  assert.equal(getContrastingTextColor('#1E293B'), '#FFFFFF');
+  assert.equal(getContrastingTextColor('#FFFFFF'), '#0F172A');
+  assert.equal(getContrastingTextColor('#FBFBF9'), '#0F172A');
 });
 
 

@@ -244,7 +244,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((state) => ({
       activeTool: tool,
       showExtractedTextRegions:
-        tool === 'edit-pdf-text' || tool === 'font-recognize'
+        tool === 'edit-pdf-text' ||
+        tool === 'font-recognize' ||
+        tool === 'erase'
           ? true
           : state.showExtractedTextRegions,
       editingExtractedItem:
@@ -406,17 +408,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       );
       const currentList = state.objectsByPage[obj.pageId] || [];
 
-      // If replacing an existing sourceRegionId that already had a replacement, replace that replacement
-      const filteredList =
-        obj.type === 'text-replacement' && obj.sourceRegionId
-          ? currentList.filter(
-              (existing) =>
-                !(
-                  existing.type === 'text-replacement' &&
-                  existing.sourceRegionId === obj.sourceRegionId
-                )
-            )
-          : currentList;
+      // If masking/replacing an existing sourceRegionId that already has a mask/replacement, replace it cleanly
+      const incomingSourceRegionId =
+        (obj.type === 'text-replacement' || obj.type === 'erase') &&
+        obj.sourceRegionId
+          ? obj.sourceRegionId
+          : null;
+
+      const filteredList = incomingSourceRegionId
+        ? currentList.filter(
+            (existing) =>
+              !(
+                (existing.type === 'text-replacement' ||
+                  existing.type === 'erase') &&
+                existing.sourceRegionId === incomingSourceRegionId
+              )
+          )
+        : currentList;
 
       return {
         past: [...state.past.slice(-(MAX_HISTORY_STEPS - 1)), snap],

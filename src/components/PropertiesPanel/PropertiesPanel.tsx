@@ -16,6 +16,7 @@ import {
   ScanSearch,
   X,
   Check,
+  Eraser,
 } from 'lucide-react';
 import { useEditor } from '../../hooks/useEditor';
 import { useEditorStore } from '../../store/editorStore';
@@ -31,7 +32,11 @@ import {
   getEffectivePageRotation,
   getPageDisplayDimensions,
 } from '../../utils/coordinateConverter';
-import type { ImageEditorObject, TextEditorObject } from '../../types/editor';
+import type {
+  EraseEditorObject,
+  ImageEditorObject,
+  TextEditorObject,
+} from '../../types/editor';
 import type { RecognizedFontInfo } from '../../types/pdf';
 
 const ENGLISH_FONTS = BUILT_IN_FONTS.filter((f) => f.group === 'english');
@@ -101,6 +106,7 @@ export const PropertiesPanel: React.FC = () => {
     selectedObject,
     insertTextAt,
     typeOverWithRecognizedStyle,
+    addTextInErasedArea,
     updateObject,
     deleteObject,
     duplicateObject,
@@ -177,6 +183,16 @@ export const PropertiesPanel: React.FC = () => {
           object={selectedObject}
           customFontNames={customFontNames}
           onUploadFontClick={() => fontInputRef.current?.click()}
+          onUpdate={(patch, coalesceKey) =>
+            updateObject(selectedObject.id, patch, coalesceKey)
+          }
+          onDuplicate={() => duplicateObject(selectedObject.id)}
+          onDelete={() => deleteObject(selectedObject.id)}
+        />
+      ) : selectedObject && selectedObject.type === 'erase' ? (
+        <EraseObjectInspector
+          object={selectedObject}
+          onAddTextHere={() => addTextInErasedArea(selectedObject, 'New Text')}
           onUpdate={(patch, coalesceKey) =>
             updateObject(selectedObject.id, patch, coalesceKey)
           }
@@ -274,6 +290,14 @@ export const PropertiesPanel: React.FC = () => {
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
+                onClick={() => setActiveTool('erase')}
+                className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-rose-800 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200/80 dark:border-rose-800/70 rounded-lg transition-colors cursor-pointer"
+              >
+                <Eraser className="w-3.5 h-3.5 shrink-0" />
+                <span>Remove Text (Eraser)</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTool('font-recognize')}
                 className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-800/70 rounded-lg transition-colors cursor-pointer"
               >
@@ -361,6 +385,10 @@ export const PropertiesPanel: React.FC = () => {
                   const label =
                     obj.type === 'text' || obj.type === 'text-replacement'
                       ? obj.text || '(Removed text)'
+                      : obj.type === 'erase'
+                      ? obj.originalText
+                        ? `Removed: ${obj.originalText}`
+                        : 'Removed Text Area'
                       : obj.type === 'signature'
                       ? 'Handwritten Signature'
                       : 'Inserted Image';
@@ -1360,6 +1388,219 @@ const ImageObjectInspector: React.FC<ImageObjectInspectorProps> = ({
           className="w-full accent-blue-600"
         />
       </div>
+    </div>
+  );
+};
+
+interface EraseObjectInspectorProps {
+  object: EraseEditorObject;
+  onAddTextHere: () => void;
+  onUpdate: (patch: Partial<EraseEditorObject>, coalesceKey?: string) => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+}
+
+const EraseObjectInspector: React.FC<EraseObjectInspectorProps> = ({
+  object,
+  onAddTextHere,
+  onUpdate,
+  onDuplicate,
+  onDelete,
+}) => {
+  return (
+    <div className="p-4 space-y-4 text-xs">
+      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Eraser className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold text-slate-900 dark:text-white">
+              Removed Text Area
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Non-destructive erase mask
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onDuplicate}
+            aria-label="Duplicate erase mask"
+            title="Duplicate mask"
+            className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            aria-label="Restore original text"
+            title="Delete mask to restore original text"
+            className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onAddTextHere}
+        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
+      >
+        <Type className="w-4 h-4 shrink-0" />
+        <span>Add Text Here</span>
+      </button>
+
+      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+        Tip: You can also double-click this erased area or pick <strong>Text Tool</strong> and click right inside it to type new text on top.
+      </p>
+
+      {object.originalText && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-2.5 space-y-1">
+          <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 block">
+            Original Hidden Text
+          </span>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+            “{object.originalText}”
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <label
+            htmlFor="prop-erase-color"
+            className="font-medium text-slate-700 dark:text-slate-300"
+          >
+            Mask Color
+          </label>
+          <button
+            type="button"
+            onClick={() => onUpdate({ color: '#FFFFFF' }, 'erase-color')}
+            className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+          >
+            Match White
+          </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            id="prop-erase-color"
+            type="color"
+            value={object.color || '#FFFFFF'}
+            onChange={(e) => onUpdate({ color: e.target.value }, 'erase-color')}
+            className="w-9 h-8 rounded border border-slate-300 dark:border-slate-700 cursor-pointer shrink-0 bg-transparent"
+          />
+          <input
+            type="text"
+            aria-label="Mask hex color"
+            value={object.color || '#FFFFFF'}
+            onChange={(e) => onUpdate({ color: e.target.value }, 'erase-color')}
+            className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-mono uppercase tabular-nums"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="flex justify-between">
+          <label
+            htmlFor="prop-erase-opacity"
+            className="font-medium text-slate-700 dark:text-slate-300"
+          >
+            Mask Opacity
+          </label>
+          <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            {Math.round((object.opacity ?? 1) * 100)}%
+          </span>
+        </div>
+        <input
+          id="prop-erase-opacity"
+          type="range"
+          min={0.1}
+          max={1}
+          step={0.05}
+          value={object.opacity ?? 1}
+          onChange={(e) =>
+            onUpdate({ opacity: Number(e.target.value) }, 'erase-opacity')
+          }
+          className="w-full accent-rose-600"
+        />
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Lower opacity slightly to blend over textured or watermarked backgrounds.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <label className="space-y-1">
+          <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+            Position X (pt)
+          </span>
+          <input
+            type="number"
+            value={Math.round(object.x)}
+            onChange={(e) =>
+              onUpdate({ x: Math.max(0, Number(e.target.value) || 0) }, 'erase-x')
+            }
+            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-mono tabular-nums"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+            Position Y (pt)
+          </span>
+          <input
+            type="number"
+            value={Math.round(object.y)}
+            onChange={(e) =>
+              onUpdate({ y: Math.max(0, Number(e.target.value) || 0) }, 'erase-y')
+            }
+            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-mono tabular-nums"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+            Width (pt)
+          </span>
+          <input
+            type="number"
+            min={8}
+            value={Math.round(object.width)}
+            onChange={(e) =>
+              onUpdate(
+                { width: Math.max(8, Number(e.target.value) || 8) },
+                'erase-w'
+              )
+            }
+            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-mono tabular-nums"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+            Height (pt)
+          </span>
+          <input
+            type="number"
+            min={6}
+            value={Math.round(object.height)}
+            onChange={(e) =>
+              onUpdate(
+                { height: Math.max(6, Number(e.target.value) || 6) },
+                'erase-h'
+              )
+            }
+            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-mono tabular-nums"
+          />
+        </label>
+      </div>
+
+      <button
+        type="button"
+        onClick={onDelete}
+        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors cursor-pointer"
+      >
+        <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+        <span>Restore Original Text</span>
+      </button>
     </div>
   );
 };
