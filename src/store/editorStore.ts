@@ -181,7 +181,10 @@ export interface EditorState {
     bytes: Uint8Array;
     importedPages: PageDescriptor[];
   }) => void;
-  applyOcrResultsToPage: (pageId: string, ocrObjects: EditorObject[]) => void;
+  applyOcrResultsToPage: (
+    pageId: string,
+    extractedItems: ExtractedTextItem[]
+  ) => void;
 
   // Undo / Redo / Save checkpoint
   undo: () => void;
@@ -752,29 +755,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
-  applyOcrResultsToPage: (pageId, ocrObjects) =>
-    set((state) => {
-      const snap = cloneSnapshot(
-        state.pages,
-        state.objectsByPage,
-        state.currentPageIndex
-      );
-      const existing = state.objectsByPage[pageId] || [];
-      return {
-        past: [...state.past.slice(-(MAX_HISTORY_STEPS - 1)), snap],
-        future: [],
-        lastCoalesceKey: null,
-        pages: state.pages.map((p) =>
-          p.id === pageId ? { ...p, ocrCompleted: true } : p
-        ),
-        objectsByPage: {
-          ...state.objectsByPage,
-          [pageId]: [...existing, ...ocrObjects],
-        },
-        selectedObjectId: ocrObjects[0]?.id ?? null,
-        hasUnsavedChanges: true,
-      };
-    }),
+  applyOcrResultsToPage: (pageId, extractedItems) =>
+    set((state) => ({
+      pages: state.pages.map((p) =>
+        p.id === pageId ? { ...p, ocrCompleted: true } : p
+      ),
+      extractedTextByPage: {
+        ...state.extractedTextByPage,
+        [pageId]: extractedItems,
+      },
+      showExtractedTextRegions: true,
+      activeTool: 'edit-pdf-text',
+      selectedObjectId: null,
+      editingExtractedItem: null,
+    })),
 
   undo: () =>
     set((state) => {

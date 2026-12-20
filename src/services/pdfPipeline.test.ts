@@ -31,6 +31,7 @@ import {
   createReplacementFromExtractedItem,
 } from './pdfEditor';
 import { exportEditedPdf } from './pdfExporter';
+import { filterAndMapOcrLines } from './ocrService';
 import { generateMultiPageSamplePdf } from './samplePdfGenerator';
 import { useEditorStore } from '../store/editorStore';
 import type { PageDescriptor } from '../types/pdf';
@@ -425,4 +426,52 @@ test('Font Recognize helpers: pt/px conversion, script detection, Bengali font m
   assert.equal(rep.color, '#DC2626');
   assert.equal(rep.coverRect?.opacity, 0.45);
 });
+
+test('filterAndMapOcrLines rejects noisy logo/stamp boxes and keeps real English & Bengali text lines', () => {
+  const { items, skippedNoiseCount } = filterAndMapOcrLines({
+    pageId: 'scan_page_1',
+    ocrScale: 2.0,
+    lines: [
+      // Low-confidence emblem garbage (should be filtered)
+      {
+        text: 'FFF (টে',
+        confidence: 22,
+        bbox: { x0: 80, y0: 60, x1: 300, y1: 160 },
+      },
+      // Punctuation/noise line (should be filtered)
+      {
+        text: '||| --- ___',
+        confidence: 80,
+        bbox: { x0: 40, y0: 40, x1: 120, y1: 60 },
+      },
+      // Oversized seal box with short text (should be filtered)
+      {
+        text: 'TUT 2',
+        confidence: 58,
+        bbox: { x0: 60, y0: 100, x1: 280, y1: 220 },
+      },
+      // Valid English line
+      {
+        text: 'Date of Birth : 01/01/1982',
+        confidence: 89,
+        bbox: { x0: 100, y0: 400, x1: 420, y1: 424 },
+      },
+      // Valid Bengali + English line
+      {
+        text: 'নাম : Md Saifur Rahman',
+        confidence: 84,
+        bbox: { x0: 100, y0: 460, x1: 460, y1: 488 },
+      },
+    ],
+  });
+
+  assert.equal(skippedNoiseCount, 3);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].x, 50);
+  assert.equal(items[0].y, 200);
+  assert.equal(items[0].mappedFontFamily, 'Helvetica');
+  assert.equal(items[1].mappedFontFamily, 'Noto Sans Bengali');
+  assert.equal(items[1].isUnsupportedFont, true);
+});
+
 

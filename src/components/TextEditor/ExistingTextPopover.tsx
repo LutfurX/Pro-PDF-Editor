@@ -73,8 +73,17 @@ export const ExistingTextPopover: React.FC<ExistingTextPopoverProps> = ({
         <div className="flex items-start gap-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>
-            Original PDF font ({item.rawFontName}) is subset-encoded. Using{' '}
-            <strong>{item.mappedFontFamily}</strong> fallback for accurate export.
+            {item.rawFontName.startsWith('OCR') ? (
+              <>
+                Detected via <strong>{item.rawFontName}</strong>. Review spelling
+                and lower Mask Opacity if this line sits over a watermark or seal.
+              </>
+            ) : (
+              <>
+                Original PDF font ({item.rawFontName}) is subset-encoded. Using{' '}
+                <strong>{item.mappedFontFamily}</strong> fallback for accurate export.
+              </>
+            )}
           </span>
         </div>
       )}

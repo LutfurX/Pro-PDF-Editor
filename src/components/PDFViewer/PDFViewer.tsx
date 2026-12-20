@@ -205,21 +205,27 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
         },
       });
 
-      if (result.objects.length === 0) {
+      if (result.extractedItems.length === 0) {
         addToast({
           kind: 'warning',
           title: 'No Text Detected by OCR',
           message:
-            'Tesseract completed, but no recognizable text regions were found on this page.',
+            'Tesseract completed, but no clear text lines were found above the confidence threshold.',
         });
       } else {
-        applyOcrResultsToPage(currentPage.id, result.objects);
+        applyOcrResultsToPage(currentPage.id, result.extractedItems);
+        const skippedNote =
+          result.skippedNoiseCount > 0
+            ? ` Filtered out ${result.skippedNoiseCount} noisy logo/stamp region${
+                result.skippedNoiseCount === 1 ? '' : 's'
+              }.`
+            : '';
         addToast({
           kind: 'success',
-          title: 'OCR Completed',
-          message: `Extracted ${result.objects.length} editable text line${
-            result.objects.length === 1 ? '' : 's'
-          } (avg confidence ${Math.round(result.averageConfidence)}%).`,
+          title: 'OCR Completed — Original Scan Preserved',
+          message: `Found ${result.extractedItems.length} selectable line${
+            result.extractedItems.length === 1 ? '' : 's'
+          } (avg ${Math.round(result.averageConfidence)}%). Click any dashed line to edit it.${skippedNote}`,
         });
       }
     } catch (err: unknown) {
@@ -340,11 +346,15 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({ workspaceRef }) => {
               <div className="flex items-center gap-2 text-sm font-semibold text-amber-950 dark:text-amber-200">
                 <ScanLine className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
                 <span>
-                  This page appears to contain scanned content. Use OCR for text or Font Recognize to drag-measure any line.
+                  {currentPage.ocrCompleted
+                    ? 'OCR complete — click any dashed text line to edit while keeping the original scan intact.'
+                    : 'This page appears to contain scanned content. Use OCR for text or Font Recognize to drag-measure any line.'}
                 </span>
               </div>
               <p className="text-xs text-amber-800/90 dark:text-amber-300/80">
-                OCR keeps your original scanned page intact as background. With Font Recognize active, drag a box around any scanned word to estimate its pt/px size, weight, and ink color.
+                {currentPage.ocrCompleted
+                  ? 'No white boxes are added over your document. Only the specific line you choose to edit gets replaced, and you can lower Mask Opacity inside the edit popover to preserve watermarks.'
+                  : 'OCR keeps your original scanned page intact as background. With Font Recognize active, drag a box around any scanned word to estimate its pt/px size, weight, and ink color.'}
               </p>
             </div>
 
